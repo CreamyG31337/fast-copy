@@ -1,0 +1,722 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fast-copy</title>
+<style>
+:root {
+  --bg: #0f1115;
+  --panel: #161a22;
+  --panel2: #1b202b;
+  --border: #272e3d;
+  --text: #e7eaf0;
+  --muted: #8b93a5;
+  --accent: #4f8cff;
+  --accent2: #2f6ce0;
+  --green: #3ecf8e;
+  --red: #ff5c5c;
+  --amber: #f0b429;
+  --mono: "Cascadia Mono", Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  background: var(--bg); color: var(--text);
+  font: 14px/1.45 "Segoe UI", system-ui, sans-serif;
+  min-height: 100vh;
+}
+button {
+  background: var(--panel2); color: var(--text);
+  border: 1px solid var(--border); border-radius: 6px;
+  padding: 5px 12px; font: inherit; cursor: pointer;
+}
+button:hover { border-color: var(--accent); }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+button.primary:hover { background: var(--accent2); }
+button.danger:hover { border-color: var(--red); color: var(--red); }
+button.ghost { background: transparent; border-color: transparent; color: var(--muted); padding: 2px 8px; }
+button.ghost:hover { color: var(--text); border-color: var(--border); }
+input, select {
+  background: #0c0e13; color: var(--text);
+  border: 1px solid var(--border); border-radius: 6px;
+  padding: 5px 8px; font: inherit;
+}
+input:focus, select:focus { outline: 1px solid var(--accent); }
+
+header {
+  display: flex; align-items: center; gap: 18px; flex-wrap: wrap;
+  padding: 12px 18px; border-bottom: 1px solid var(--border);
+  position: sticky; top: 0; background: var(--bg); z-index: 5;
+}
+.brand { font-size: 18px; font-weight: 700; letter-spacing: .3px; }
+.brand .logo { color: var(--accent); margin-right: 4px; }
+.brand .sub { color: var(--muted); font-weight: 400; font-size: 12px; margin-left: 8px; }
+.settings { display: flex; gap: 14px; align-items: center; margin-left: auto; flex-wrap: wrap; }
+.settings label { color: var(--muted); font-size: 12px; display: flex; gap: 5px; align-items: center; }
+.settings input { width: 58px; }
+.settings input#setChunk { width: 66px; font-family: var(--mono); }
+
+main { max-width: 1500px; margin: 0 auto; padding: 16px; }
+.panes { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+@media (max-width: 980px) { .panes { grid-template-columns: 1fr; } }
+
+.pane { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.pane-head {
+  display: flex; gap: 8px; align-items: center;
+  padding: 10px 12px; border-bottom: 1px solid var(--border); background: var(--panel2);
+}
+.pane-title { font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); width: 70px; }
+.remote-sel { flex: 0 0 180px; }
+.crumbs { display: flex; flex-wrap: wrap; gap: 2px; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--border); min-height: 32px; }
+.crumb { background: none; border: none; color: var(--accent); padding: 2px 4px; font: inherit; }
+.crumb:hover { text-decoration: underline; background: none; border: none; }
+.crumb.cur { color: var(--text); font-weight: 600; cursor: default; }
+.crumb-sep { color: var(--muted); }
+.pathrow { display: flex; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.pathrow input { flex: 1; font-family: var(--mono); font-size: 13px; }
+.quick { display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.quick button { padding: 2px 10px; font-size: 12px; font-family: var(--mono); color: var(--muted); }
+.quick button:hover { color: var(--text); }
+
+.listwrap { max-height: 46vh; overflow: auto; }
+table.filelist { width: 100%; border-collapse: collapse; font-size: 13px; }
+.filelist th {
+  text-align: left; color: var(--muted); font-size: 11px; text-transform: uppercase;
+  letter-spacing: .6px; padding: 6px 10px; border-bottom: 1px solid var(--border);
+  position: sticky; top: 0; background: var(--panel); z-index: 2;
+}
+.filelist td { padding: 4px 10px; border-bottom: 1px solid #1d2330; white-space: nowrap; }
+.filelist td.name { max-width: 380px; overflow: hidden; text-overflow: ellipsis; }
+.filelist tr.dir td.name { color: var(--text); cursor: pointer; }
+.filelist tr.dir:hover td { background: var(--panel2); }
+.filelist tr.selrow td { background: #1c2a45; }
+.filelist td.size, .filelist td.mtime, .filelist th.size, .filelist th.mtime { text-align: right; color: var(--muted); font-family: var(--mono); font-size: 12px; }
+.filelist .ic { margin-right: 7px; }
+.pane-foot { padding: 6px 12px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--border); }
+table.nocheck .cbsel { display: none; }
+.empty { padding: 18px; color: var(--muted); text-align: center; }
+
+.transferbar {
+  display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+  margin: 16px 0; padding: 12px 14px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+}
+#selInfo { color: var(--muted); font-size: 13px; margin-left: 6px; }
+
+.queue h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); margin: 18px 0 8px; }
+.card {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+  padding: 12px 14px; margin-bottom: 10px;
+}
+.card.active { border-color: var(--accent); }
+.card.failed { border-color: var(--red); }
+.card-top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.badge {
+  font-size: 10px; font-weight: 700; letter-spacing: .8px;
+  padding: 2px 8px; border-radius: 4px; text-transform: uppercase;
+}
+.badge.run { background: #14355f; color: var(--accent); }
+.badge.done { background: #103528; color: var(--green); }
+.badge.failed { background: #3d1a1a; color: var(--red); }
+.badge.cancelled { background: #33291a; color: var(--amber); }
+.badge.queued { background: #232a38; color: var(--muted); }
+.badge.paused { background: #33291a; color: var(--amber); }
+.joblabel { font-family: var(--mono); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 220px; }
+.card .btns { display: flex; gap: 6px; margin-left: auto; }
+.bar { height: 10px; background: #0c0e13; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; margin: 10px 0 4px; }
+.bar .fill { height: 100%; background: linear-gradient(90deg, var(--accent2), var(--accent)); width: 0; transition: width .5s; }
+.bar.indet .fill { width: 30%; animation: slide 1.2s linear infinite; background: var(--accent); }
+@keyframes slide { from { margin-left: -30%; } to { margin-left: 100%; } }
+.progtext { color: var(--muted); font-family: var(--mono); font-size: 12px; display: flex; gap: 14px; flex-wrap: wrap; }
+.curfiles { margin-top: 8px; color: var(--muted); font-size: 12px; font-family: var(--mono); }
+.curfiles div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rowline { display: flex; align-items: center; gap: 10px; padding: 7px 12px; border-bottom: 1px solid #1d2330; }
+.rowline:last-child { border-bottom: none; }
+.rowline .joblabel { font-size: 12px; }
+.rowbtns { display: flex; gap: 4px; margin-left: auto; }
+.errs { color: var(--red); font-size: 12px; font-family: var(--mono); margin-top: 6px; }
+details.joblog { margin-top: 8px; }
+details.joblog summary { color: var(--muted); cursor: pointer; font-size: 12px; }
+details.joblog pre {
+  background: #0c0e13; border: 1px solid var(--border); border-radius: 6px;
+  padding: 8px; overflow: auto; max-height: 220px;
+  font: 11.5px/1.5 var(--mono); color: #aeb7c9; white-space: pre-wrap;
+}
+
+#toast {
+  position: fixed; right: 18px; bottom: 18px; z-index: 50;
+  background: #2b1d1d; color: #ffb4b4; border: 1px solid var(--red);
+  border-radius: 8px; padding: 10px 14px; max-width: 460px;
+  font-size: 13px; display: none;
+}
+#toast.ok { background: #14251c; color: #a5ecC7; border-color: var(--green); }
+.hint { color: var(--muted); font-size: 12px; margin: 4px 0 0; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="logo">⇅</span>fast-copy<span class="sub">multi-stream rclone over the tailnet</span></div>
+  <div class="settings">
+    <label>streams <input id="setStreams" type="number" min="1" max="64" value="1"></label>
+    <label>transfers <input id="setTransfers" type="number" min="1" max="64" value="6"></label>
+    <label>sftp chunk <input id="setChunk" value="64k"></label>
+    <label title="Auto-split large remote files into 100 MiB chunks over SSH for drop-proof resume"><input id="setSplit" type="checkbox" checked style="width:auto"> split &gt;500MB</label>
+  </div>
+</header>
+
+<main>
+  <div class="panes">
+    <section class="pane">
+      <div class="pane-head">
+        <span class="pane-title">Source</span>
+        <select id="srcRemote" class="remote-sel"></select>
+        <button id="srcUp" title="Up one level">↑ Up</button>
+      </div>
+      <div class="crumbs" id="srcCrumbs"></div>
+      <div class="pathrow"><input id="srcPath" spellcheck="false" placeholder="path"><button id="srcGo">Go</button></div>
+      <div class="listwrap">
+        <table class="filelist" id="srcTable">
+          <thead><tr><th class="cbsel"><input type="checkbox" id="srcAll" title="select all"></th><th>Name</th><th class="size">Size</th><th class="mtime">Modified</th></tr></thead>
+          <tbody id="srcBody"></tbody>
+        </table>
+      </div>
+      <div class="pane-foot" id="srcMeta">—</div>
+    </section>
+
+    <section class="pane">
+      <div class="pane-head">
+        <span class="pane-title">Destination</span>
+        <select id="dstRemote" class="remote-sel"></select>
+        <button id="dstUp" title="Up one level">↑ Up</button>
+      </div>
+      <div class="crumbs" id="dstCrumbs"></div>
+      <div class="pathrow"><input id="dstPath" spellcheck="false" placeholder="path"><button id="dstGo">Go</button></div>
+      <div class="quick" id="dstQuick"></div>
+      <div class="listwrap">
+        <table class="filelist nocheck" id="dstTable">
+          <thead><tr><th class="cbsel"></th><th>Name</th><th class="size">Size</th><th class="mtime">Modified</th></tr></thead>
+          <tbody id="dstBody"></tbody>
+        </table>
+      </div>
+      <div class="pane-foot" id="dstMeta">—</div>
+    </section>
+  </div>
+
+  <div class="transferbar">
+    <button id="btnCopy" class="primary">Queue Copy</button>
+    <button id="btnVerify" title="Check selected Source files against picked .torrent/SFV/MD5/SHA file (or inline checksums in subfolders) without copying">Verify Source</button>
+    <button id="btnRepair" title="Repair Destination against Source: uses picked .torrent/SFV/hash to scan Destination first and read ONLY bad pieces/files from Source (or 4 MiB delta if none picked)">Verify &amp; Repair → Dest</button>
+    <input id="manifestFile" type="file" accept=".torrent,.sfv,.md5,.md5sum,.sha1,.sha1sum,.sha256,.sha256sum,.sha512,.sha512sum,.b2,.b2sum,.txt" style="display:none">
+    <button id="btnPickManifest" title="Pick any .torrent, .sfv, .md5, .sha1, .sha256, or .sha512 file (even from another folder)">Pick .torrent / SFV / hash</button>
+    <input id="manifestPath" spellcheck="false" placeholder="or paste .torrent / .sfv / .sha256 path (blank = auto-detect inline)" style="min-width:240px;flex:1;max-width:400px;font-family:var(--mono);font-size:12px">
+    <button id="btnClearManifest" class="ghost" title="Clear checksum/.torrent file" style="display:none">✕</button>
+    <span id="selInfo">nothing selected</span>
+  </div>
+  <p class="hint"><strong>Verify Source</strong> checks source files against a picked <code>.torrent</code>/<code>.sfv</code>/<code>.md5</code>/<code>.sha256</code> (or auto-detects inline checksums in subfolders). <strong>Verify &amp; Repair → Dest</strong> scans destination first and reads only bad pieces/files from source.</p>
+
+  <section class="queue">
+    <h2>Transfer queue</h2>
+    <div id="queueArea"><div class="empty">No jobs yet.</div></div>
+  </section>
+</main>
+
+<div id="toast"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const state = {
+  remotes: [],
+  quick: [],
+  src: { remote: "local", path: "", entries: [], selected: new Set(), loading: false },
+  dst: { remote: "local", path: "C:\\Games", entries: [], loading: false },
+  settings: { streams: 1, transfers: 6, chunk: "64k", splitBigFiles: true },
+  manifest: { name: "", b64: "", path: "" },
+  polling: null,
+};
+
+/* ---------------- helpers ---------------- */
+async function api(url, post) {
+  const opts = post ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(post) } : undefined;
+  try {
+    const r = await fetch(url, opts);
+    return await r.json();
+  } catch (e) { return { error: String(e) }; }
+}
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+function fmtBytes(n) {
+  if (n == null || isNaN(n)) return "—";
+  if (n < 1024) return n.toFixed(0) + " B";
+  const u = ["KiB", "MiB", "GiB", "TiB"];
+  let i = -1; do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
+  return (n >= 100 ? n.toFixed(0) : n.toFixed(1)) + " " + u[i];
+}
+function fmtSpeed(bps) { return bps > 0 ? fmtBytes(bps) + "/s" : "—"; }
+function fmtEta(s) {
+  if (s == null || !isFinite(s) || s < 0) return "—";
+  s = Math.round(s);
+  if (s < 60) return s + "s";
+  if (s < 3600) return Math.floor(s / 60) + "m " + (s % 60) + "s";
+  return Math.floor(s / 3600) + "h " + Math.floor((s % 3600) / 60) + "m";
+}
+function fmtDur(s) { return s > 0 ? fmtEta(s) : "—"; }
+function fmtTime(m) {
+  if (!m) return "—";
+  const d = typeof m === "number" ? new Date(m * 1000) : new Date(m);
+  if (isNaN(d)) return "—";
+  return d.toLocaleString(undefined, { year: "2-digit", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+let toastTimer = null;
+function toast(msg, ok) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.className = ok ? "ok" : "";
+  t.style.display = "block";
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.style.display = "none"; }, 5000);
+}
+
+/* ---------------- paths ---------------- */
+function joinPath(remote, path, name) {
+  if (remote === "local") return path ? path.replace(/\\+$/, "") + "\\" + name : name;
+  const base = path && path !== "/" ? path.replace(/\/+$/, "") : "";
+  return base ? base + "/" + name : "/" + name;
+}
+function parentPath(remote, path) {
+  if (remote === "local") {
+    if (!path) return "";
+    if (/^[A-Za-z]:\\?$/.test(path)) return "";
+    const i = path.lastIndexOf("\\");
+    if (i < 0) return "";
+    const up = path.slice(0, i);
+    return /^[A-Za-z]:$/.test(up) ? up + "\\" : up;
+  }
+  if (!path || path === "/") return "";
+  const i = path.lastIndexOf("/");
+  return i <= 0 ? "/" : path.slice(0, i);
+}
+function normPath(remote, v) {
+  v = (v || "").trim();
+  if (remote === "local") { if (/^[A-Za-z]:$/.test(v)) return v + "\\"; return v; }
+  if (!v) return "/";
+  return v.startsWith("/") ? v : "/" + v;
+}
+
+/* ---------------- panes ---------------- */
+function remember(side) {
+  const s = state[side];
+  try { localStorage.setItem("fc_path_" + side + "_" + s.remote, s.path); } catch (e) {}
+}
+function setPaneRemote(side, remote) {
+  const s = state[side];
+  s.remote = remote;
+  let p = "";
+  try { p = localStorage.getItem("fc_path_" + side + "_" + remote) || ""; } catch (e) {}
+  if (!p) {
+    if (remote === "local") p = side === "dst" ? "C:\\Games" : "";
+    else p = (state.remotes.find(r => r.name === remote) || {}).defaultRoot || "/";
+  }
+  s.path = p;
+  $("dstQuick").style.display = side === "dst" && remote === "local" ? "flex" : "none";
+  renderPane(side);
+  loadList(side);
+}
+function renderPane(side) {
+  const s = state[side];
+  $(side + "Remote").value = s.remote;
+  $(side + "Path").value = s.path;
+  renderCrumbs(side);
+  renderList(side);
+  renderQuick();
+}
+function navigate(side, path) {
+  state[side].path = path;
+  remember(side);
+  renderPane(side);
+  loadList(side);
+}
+async function loadList(side) {
+  const s = state[side];
+  s.loading = true;
+  $(side + "Meta").textContent = "loading…";
+  const q = "remote=" + encodeURIComponent(s.remote) + "&path=" + encodeURIComponent(s.path);
+  const res = await api("/api/list?" + q);
+  s.loading = false;
+  if (res.error) {
+    s.entries = [];
+    renderList(side);
+    $(side + "Meta").textContent = "error";
+    toast("List failed: " + res.error);
+    return;
+  }
+  s.entries = res.entries || [];
+  if (side === "src") { s.selected.clear(); }
+  renderList(side);
+  const dirs = s.entries.filter(e => e.isDir).length;
+  let meta = s.entries.length + " entries (" + dirs + " folders)";
+  if (res.free != null) meta += " · " + fmtBytes(res.free) + " free";
+  $(side + "Meta").textContent = meta;
+}
+function renderCrumbs(side) {
+  const s = state[side];
+  const el = $(side + "Crumbs");
+  el.innerHTML = "";
+  const add = (label, path, cur) => {
+    const b = document.createElement("button");
+    b.className = "crumb" + (cur ? " cur" : "");
+    b.textContent = label;
+    if (!cur) b.onclick = () => navigate(side, path);
+    el.appendChild(b);
+  };
+  if (s.remote === "local") {
+    add("Drives", "", !s.path);
+    if (s.path) {
+      const parts = s.path.split("\\").filter(Boolean);
+      if (parts.length) {
+        add(parts[0], parts[0] + "\\", parts.length === 1);
+        let acc = parts[0];
+        for (let i = 1; i < parts.length; i++) {
+          acc += "\\" + parts[i];
+          add(parts[i], acc, i === parts.length - 1);
+        }
+      }
+    }
+  } else {
+    add("/", "/", !s.path || s.path === "/");
+    const parts = (s.path || "").split("/").filter(p => p);
+    let acc = "";
+    parts.forEach((p, i) => { acc += "/" + p; add(p, acc, i === parts.length - 1); });
+  }
+}
+function renderList(side) {
+  const s = state[side];
+  const body = $(side + "Body");
+  body.innerHTML = "";
+  if (!s.entries.length) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = '<td class="cbsel"></td><td colspan="3" class="empty">' + (s.loading ? "loading…" : "(empty)") + "</td>";
+    body.appendChild(tr);
+    return;
+  }
+  for (const e of s.entries) {
+    const tr = document.createElement("tr");
+    if (e.isDir) tr.className = "dir";
+    if (side === "src" && s.selected.has(e.name)) tr.classList.add("selrow");
+    tr.innerHTML =
+      '<td class="cbsel"></td>' +
+      '<td class="name"><span class="ic">' + (e.isDir ? "📁" : "📄") + "</span>" + esc(e.name) + "</td>" +
+      '<td class="size">' + (e.isDir ? "—" : fmtBytes(e.size)) + "</td>" +
+      '<td class="mtime">' + fmtTime(e.modTime) + "</td>";
+    if (side === "src") {
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = s.selected.has(e.name);
+      cb.onclick = (ev) => ev.stopPropagation();
+      cb.onchange = () => {
+        if (cb.checked) s.selected.add(e.name); else s.selected.delete(e.name);
+        tr.classList.toggle("selrow", cb.checked);
+        renderSelInfo();
+      };
+      tr.firstChild.appendChild(cb);
+    }
+    if (e.isDir) {
+      if (side === "dst") {
+        tr.onclick = () => navigate(side, joinPath(s.remote, s.path, e.name));
+      } else {
+        tr.querySelector(".name").onclick = () => navigate(side, joinPath(s.remote, s.path, e.name));
+      }
+    }
+    body.appendChild(tr);
+  }
+}
+function renderQuick() {
+  const el = $("dstQuick");
+  el.innerHTML = "";
+  if (state.dst.remote !== "local") return;
+  for (const p of state.quick) {
+    const b = document.createElement("button");
+    b.textContent = p;
+    b.onclick = () => { state.dst.path = p; remember("dst"); renderPane("dst"); loadList("dst"); };
+    el.appendChild(b);
+  }
+}
+function renderSelInfo() {
+  const s = state.src;
+  const n = s.selected.size;
+  if (!n) { $("selInfo").textContent = "nothing selected"; return; }
+  let bytes = 0;
+  for (const e of s.entries) if (s.selected.has(e.name)) bytes += e.size || 0;
+  $("selInfo").textContent = n + " selected" + (bytes > 0 ? " · ~" + fmtBytes(bytes) : "");
+}
+
+/* ---------------- queueing ---------------- */
+function gatherItems() {
+  const s = state.src, d = state.dst;
+  const items = [];
+  for (const e of s.entries) {
+    if (s.selected.has(e.name)) {
+      items.push({
+        srcRemote: s.remote, srcPath: s.path, name: e.name,
+        isDir: e.isDir, size: e.size || 0,
+        dstRemote: d.remote, dstPath: d.path,
+      });
+    }
+  }
+  return items;
+}
+async function queueJob(mode) {
+  const items = gatherItems();
+  if (!items.length) { toast("Select something in the source pane first."); return; }
+  if (mode === "verify") {
+    if (state.src.remote !== "local") { toast("Verify Source currently requires a local source drive."); return; }
+  } else {
+    if (state.dst.remote === "local" && !state.dst.path) { toast("Pick an actual destination folder, not the drive list."); return; }
+  }
+  if (mode === "repair") {
+    if (state.dst.remote !== "local") { toast("Delta repair patches a local copy — destination must be local."); return; }
+  }
+  if (mode === "sync" && !confirm("Sync mirrors the source: files in the destination that don't exist in the source will be DELETED.\n\n" +
+      items.map(i => i.name).slice(0, 5).join(", ") + (items.length > 5 ? " …" : "") + "\n→ " + state.dst.remote + ":" + state.dst.path + "\n\nContinue?")) return;
+  const payload = { mode, items, settings: state.settings };
+  const mPath = ($("manifestPath").value || "").trim();
+  if (state.manifest.b64) {
+    payload.manifestB64 = state.manifest.b64;
+    payload.manifestName = state.manifest.name;
+  } else if (mPath) {
+    payload.manifestPath = mPath;
+  }
+  const res = await api("/api/queue", payload);
+  if (res.error) { toast("Queue failed: " + res.error); return; }
+  state.src.selected.clear();
+  renderList("src");
+  renderSelInfo();
+  toast("Queued " + res.queued + " item(s) — job #" + res.id, true);
+  poll();
+}
+
+/* ---------------- status polling ---------------- */
+async function poll() {
+  const res = await api("/api/status");
+  if (res.error) return;
+  renderQueue(res);
+}
+function renderQueue(st) {
+  const area = $("queueArea");
+  const jobs = st.jobs || [];
+  if (!jobs.length) { area.innerHTML = '<div class="empty">No jobs yet.</div>'; return; }
+  const active = jobs.find(j => j.state === "running");
+  const queued = jobs.filter(j => j.state === "queued");
+  const history = jobs.filter(j => j.state !== "running" && j.state !== "queued");
+  let html = "";
+  if (active) html += activeCard(active);
+  if (queued.length) {
+    html += '<div class="card"><div class="rowline"><span class="joblabel" style="color:var(--muted)">Queued (' + queued.length + ")</span></div>" +
+      queued.map(queuedRow).join("") + "</div>";
+  }
+  if (history.length) {
+    html += '<div class="card">' + history.map(historyRow).join("") + "</div>";
+  }
+  area.innerHTML = html;
+  for (const id of openLogs) {
+    const pre = area.querySelector('pre[data-logfor="' + id + '"]');
+    if (!pre) continue;
+    if (logCache[id]) pre.textContent = logCache[id];
+    fetchLog(id, pre);
+  }
+}
+function pct(j) { return j.totalBytes > 0 ? Math.min(100, 100 * j.bytes / j.totalBytes) : null; }
+function activeCard(j) {
+  const p = pct(j);
+  const fill = p == null
+    ? '<div class="bar indet"><div class="fill"></div></div>'
+    : '<div class="bar"><div class="fill" style="width:' + p.toFixed(1) + '%"></div></div>';
+  const files = (j.files || []).slice(0, 4).map(f =>
+    "<div>" + (f.pct != null ? f.pct.toFixed(0).padStart(3) + "% " : "") + esc(f.name) +
+    " (" + fmtBytes(f.bytes) + (f.size ? " / " + fmtBytes(f.size) : "") + ")</div>").join("");
+  return '<div class="card active' + (j.paused ? " paused" : "") + '">' +
+    '<div class="card-top">' +
+      '<span class="badge ' + (j.paused ? "paused" : "run") + '">' + (j.paused ? "paused" : "running") + "</span>" +
+      '<span class="badge queued">' + esc(j.mode) + "</span>" +
+      '<span class="joblabel">' + esc(j.label) + "</span>" +
+      '<div class="btns">' +
+        '<button data-act="' + (j.paused ? "resume" : "pause") + '" data-id="' + j.id + '">' + (j.paused ? "Resume" : "Pause") + "</button>" +
+        '<button class="danger" data-act="cancel" data-id="' + j.id + '">Cancel</button>' +
+      "</div>" +
+    "</div>" + fill +
+    '<div class="progtext">' +
+      (p == null ? "" : "<span>" + p.toFixed(1) + "%</span>") +
+      "<span>" + fmtBytes(j.bytes) + " / " + (j.totalBytes > 0 ? fmtBytes(j.totalBytes) : "?") + "</span>" +
+      "<span>" + fmtSpeed(j.speed) + "</span>" +
+      "<span>ETA " + fmtEta(j.eta) + "</span>" +
+      "<span>elapsed " + fmtDur(j.elapsed) + "</span>" +
+      "<span>item " + (j.itemIndex + 1) + "/" + j.itemCount + (j.itemName ? " · " + esc(j.itemName) : "") + "</span>" +
+    "</div>" +
+    (files ? '<div class="curfiles">' + files + "</div>" : "") +
+    (j.errors && j.errors.length ? '<div class="errs">' + j.errors.map(esc).join("<br>") + "</div>" : "") +
+    logBlock(j.id) +
+  "</div>";
+}
+function queuedRow(j) {
+  return '<div class="rowline">' +
+    '<span class="badge queued">queued</span>' +
+    '<span class="joblabel">' + esc(j.label) + "</span>" +
+    '<span style="color:var(--muted);font-size:12px">' + j.itemCount + " item(s)" + (j.estBytes ? " · ~" + fmtBytes(j.estBytes) : "") + "</span>" +
+    '<div class="rowbtns">' +
+      '<button class="ghost" data-act="top" data-id="' + j.id + '" title="move to top">⤒</button>' +
+      '<button class="ghost" data-act="up" data-id="' + j.id + '" title="move up">↑</button>' +
+      '<button class="ghost" data-act="down" data-id="' + j.id + '" title="move down">↓</button>' +
+      '<button class="ghost danger" data-act="remove" data-id="' + j.id + '" title="remove">✕</button>' +
+    "</div>" +
+  "</div>";
+}
+function historyRow(j) {
+  const badge = j.state === "done" ? "done" : j.state === "failed" ? "failed" : "cancelled";
+  return '<div class="rowline">' +
+    '<span class="badge ' + badge + '">' + badge + "</span>" +
+    '<span class="joblabel">' + esc(j.label) + "</span>" +
+    '<span style="color:var(--muted);font-size:12px">' +
+      fmtBytes(j.bytes) + (j.totalBytes > 0 ? " / " + fmtBytes(j.totalBytes) : "") +
+      " · avg " + fmtSpeed(j.avgSpeed) + " · " + fmtDur(j.elapsed) +
+    "</span>" +
+    '<div class="rowbtns">' +
+      '<button data-act="retry" data-id="' + j.id + '" title="rclone skips files already copied">Retry / Resume</button>' +
+      '<button class="ghost danger" data-act="remove" data-id="' + j.id + '" title="remove">✕</button>' +
+    "</div>" +
+  "</div>" +
+  (j.errors && j.errors.length ? '<div class="errs">' + j.errors.map(esc).join("<br>") + "</div>" : "") +
+  logBlock(j.id);
+}
+const openLogs = new Set();
+const logCache = {};
+async function fetchLog(id, pre) {
+  const res = await api("/api/joblog?id=" + id);
+  const txt = res.error ? res.error : (res.log || []).join("\n") || "(no log lines)";
+  logCache[id] = txt;
+  const cur = document.querySelector('pre[data-logfor="' + id + '"]');
+  if (cur && cur.textContent !== txt) cur.textContent = txt;
+}
+function logBlock(id) {
+  const sid = String(id);
+  const isOpen = openLogs.has(sid);
+  return '<details class="joblog" data-logid="' + sid + '"' + (isOpen ? " open" : "") + '><summary>log</summary><pre data-logfor="' + sid + '">' + (isOpen && logCache[sid] ? esc(logCache[sid]) : "") + '</pre></details>';
+}
+
+/* ---------------- event wiring ---------------- */
+document.addEventListener("click", async (ev) => {
+  const b = ev.target.closest("button[data-act]");
+  if (!b) return;
+  const res = await api("/api/job", { id: parseInt(b.dataset.id, 10), action: b.dataset.act });
+  if (res.error) toast(res.error);
+  poll();
+});
+document.addEventListener("toggle", async (ev) => {
+  const d = ev.target;
+  if (!(d instanceof HTMLDetailsElement) || !d.dataset.logid) return;
+  const id = d.dataset.logid;
+  if (d.open) {
+    openLogs.add(id);
+    const pre = d.querySelector("pre[data-logfor]");
+    if (pre) fetchLog(id, pre);
+  } else {
+    openLogs.delete(id);
+  }
+}, true);
+
+function loadSettings(serverDefaults) {
+  if (serverDefaults) state.settings = Object.assign(state.settings, serverDefaults);
+  try {
+    const s = JSON.parse(localStorage.getItem("fc_settings") || "null");
+    if (s) state.settings = Object.assign(state.settings, s);
+  } catch (e) {}
+  $("setStreams").value = state.settings.streams;
+  $("setTransfers").value = state.settings.transfers;
+  $("setChunk").value = state.settings.chunk;
+  $("setSplit").checked = !!state.settings.splitBigFiles;
+}
+function saveSettings() {
+  state.settings.streams = Math.max(1, Math.min(64, parseInt($("setStreams").value, 10) || 1));
+  state.settings.transfers = Math.max(1, Math.min(64, parseInt($("setTransfers").value, 10) || 6));
+  const c = $("setChunk").value.trim().toLowerCase();
+  state.settings.chunk = /^\d+[kmg]?$/.test(c) ? c : "64k";
+  state.settings.splitBigFiles = $("setSplit").checked;
+  try { localStorage.setItem("fc_settings", JSON.stringify(state.settings)); } catch (e) {}
+}
+["setStreams", "setTransfers", "setChunk", "setSplit"].forEach(id => $(id).addEventListener("change", saveSettings));
+
+async function init() {
+  const rem = await api("/api/remotes");
+  if (rem.error) { toast("Cannot load remotes: " + rem.error); return; }
+  loadSettings(rem.defaults);
+  state.remotes = rem.remotes || [];
+  state.quick = rem.quick || [];
+  if (rem.defaultDestPath) state.dst.path = rem.defaultDestPath;
+  for (const side of ["src", "dst"]) {
+    const sel = $(side + "Remote");
+    sel.innerHTML = "";
+    const optLocal = document.createElement("option");
+    optLocal.value = "local"; optLocal.textContent = "Local drives";
+    sel.appendChild(optLocal);
+    for (const r of state.remotes) {
+      const o = document.createElement("option");
+      o.value = r.name; o.textContent = (r.label && r.label !== r.name) ? `${r.label} (${r.name})` : `${r.name} (rclone)`;
+      sel.appendChild(o);
+    }
+    sel.onchange = () => setPaneRemote(side, sel.value);
+    $(side + "Up").onclick = () => navigate(side, parentPath(state[side].remote, state[side].path));
+    $(side + "Go").onclick = () => navigate(side, normPath(state[side].remote, $(side + "Path").value));
+    $(side + "Path").addEventListener("keydown", (ev) => { if (ev.key === "Enter") $(side + "Go").click(); });
+  }
+  $("srcAll").onchange = () => {
+    const s = state.src;
+    if ($("srcAll").checked) s.entries.forEach(e => s.selected.add(e.name));
+    else s.selected.clear();
+    renderList("src"); renderSelInfo();
+  };
+  $("btnCopy").onclick = () => queueJob("copy");
+  $("btnVerify").onclick = () => queueJob("verify");
+  $("btnRepair").onclick = () => queueJob("repair");
+  const syncManifestUI = () => {
+    const has = !!(state.manifest.b64 || ($("manifestPath").value || "").trim());
+    $("btnClearManifest").style.display = has ? "inline-block" : "none";
+    $("btnPickManifest").textContent = state.manifest.name ? "✓ " + state.manifest.name : "Pick .torrent / SFV / hash";
+  };
+  $("btnPickManifest").onclick = () => $("manifestFile").click();
+  $("manifestFile").onchange = () => {
+    const f = $("manifestFile").files && $("manifestFile").files[0];
+    if (!f) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const bytes = new Uint8Array(reader.result);
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += 8192) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+      }
+      state.manifest = { name: f.name, b64: btoa(bin), path: "" };
+      $("manifestPath").value = "";
+      syncManifestUI();
+      toast("Loaded " + f.name + " — ready for Verify Source or Verify & Repair", true);
+    };
+    reader.readAsArrayBuffer(f);
+  };
+  $("manifestPath").addEventListener("input", () => {
+    if ($("manifestPath").value.trim()) { state.manifest = { name: "", b64: "", path: $("manifestPath").value.trim() }; }
+    syncManifestUI();
+  });
+  $("btnClearManifest").onclick = () => {
+    state.manifest = { name: "", b64: "", path: "" };
+    $("manifestPath").value = "";
+    $("manifestFile").value = "";
+    syncManifestUI();
+  };
+  const known = new Set(state.remotes.map(r => r.name));
+  const defSrc = (rem.defaultSource && known.has(rem.defaultSource)) ? rem.defaultSource : (state.remotes[0] ? state.remotes[0].name : "local");
+  setPaneRemote("src", defSrc);
+  setPaneRemote("dst", rem.defaultDest || "local");
+  poll();
+  state.polling = setInterval(poll, 1000);
+}
+init();
+</script>
+</body>
+</html>

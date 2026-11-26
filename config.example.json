@@ -1,0 +1,33 @@
+{
+  "port": 8787,
+  "default_source": "local",
+  "default_dest": "local",
+  "default_dest_path": "C:\\Downloads",
+  "local_quick_paths": ["C:\\Downloads", "C:\\temp", "D:\\", "E:\\"],
+  "local_temp": "C:\\temp\\fastcopy_chunks",
+  "defaults": {
+    "streams": 1,
+    "transfers": 6,
+    "chunk": "64k",
+    "retries": 20,
+    "split_big_files": true,
+    "split_threshold_mb": 500,
+    "split_chunk_mb": 100
+  },
+  "remotes": {
+    "remote-desktop": {
+      "label": "Remote Desktop",
+      "default_root": "/C:/Data",
+      "ssh": "remote-desktop",
+      "remote_os": "windows",
+      "remote_temp": "C:\\temp_fastcopy_chunks"
+    },
+    "remote-nas": {
+      "label": "Remote NAS",
+      "default_root": "/volume1/share",
+      "ssh": "remote-nas",
+      "remote_os": "linux",
+      "remote_temp": "/tmp/fastcopy_chunks"
+    }
+  }
+}
