@@ -903,5 +903,93 @@ class TestChecksumVerifyAndRepair(unittest.TestCase):
         self.assertTrue(any("CORRUPT (SHA256 mismatch)" in ln for ln in job["log"]), job["log"])
 
 
+class TestCLI(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="clitest_")
+        self.src = os.path.join(self.dir, "src")
+        self.dst = os.path.join(self.dir, "dst")
+        os.makedirs(self.src)
+        os.makedirs(self.dst)
+        self.cli = os.path.join(HERE, "fastcopy.py")
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def _run(self, *args):
+        return subprocess.run(
+            [sys.executable, self.cli, *args],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+
+    def test_cli_copy_verify_and_torrent_repair_json(self):
+        piece_len = 256 * 1024
+        sf = os.path.join(self.src, "disk.iso")
+        content = make_file(sf, 4, piece_len, seed=21)
+        tor = make_single_torrent("disk.iso", content, piece_len)
+        tor_path = os.path.join(self.dir, "disk.torrent")
+        with open(tor_path, "wb") as f:
+            f.write(tor)
+
+        # 1. copy into destination folder with --json
+        p1 = self._run("copy", sf, self.dst, "--block-size", "1", "--json")
+        self.assertEqual(p1.returncode, 0, p1.stderr + p1.stdout)
+        j1 = json.loads(p1.stdout)
+        self.assertTrue(j1["success"])
+        df = os.path.join(self.dst, "disk.iso")
+        self.assertTrue(os.path.isfile(df))
+
+        # 2. verify OK -> exit code 0
+        p2 = self._run("verify", df, "-m", tor_path, "--json")
+        self.assertEqual(p2.returncode, 0, p2.stderr + p2.stdout)
+        self.assertTrue(json.loads(p2.stdout)["success"])
+
+        # 3. corrupt piece 1 -> verify fails with exit code 1
+        with open(df, "r+b") as f:
+            f.seek(piece_len + 10)
+            f.write(b"\xfe" * 32)
+        p3 = self._run("verify", df, "-m", tor_path, "--json")
+        self.assertEqual(p3.returncode, 1, p3.stderr + p3.stdout)
+        j3 = json.loads(p3.stdout)
+        self.assertFalse(j3["success"])
+        self.assertEqual(j3["bad"], 1)
+
+        # 4. repair via .torrent -> patches only piece 1, exit code 0
+        p4 = self._run("repair", sf, self.dst, "-m", tor_path, "--block-size", "1", "--json")
+        self.assertEqual(p4.returncode, 0, p4.stderr + p4.stdout)
+        j4 = json.loads(p4.stdout)
+        self.assertTrue(j4["success"])
+        self.assertEqual(j4["pieces_repaired"], 1)
+        with open(df, "rb") as f:
+            self.assertEqual(f.read(), content)
+
+    def test_cli_verify_inline_sfv_and_repair(self):
+        sdir = os.path.join(self.src, "Rel")
+        ddir = os.path.join(self.dst, "Rel")
+        os.makedirs(sdir)
+        os.makedirs(ddir)
+        a = make_file(os.path.join(sdir, "a.bin"), 1, 64 * 1024, seed=1)
+        b = make_file(os.path.join(sdir, "b.bin"), 1, 64 * 1024, seed=2)
+        sfv_path = os.path.join(sdir, "rel.sfv")
+        with open(sfv_path, "w", encoding="utf-8") as f:
+            f.write(f"a.bin {zlib.crc32(a) & 0xffffffff:08x}\n")
+            f.write(f"b.bin {zlib.crc32(b) & 0xffffffff:08x}\n")
+
+        # Auto-discover inline .sfv
+        p1 = self._run("verify", sdir, "--json")
+        self.assertEqual(p1.returncode, 0, p1.stderr + p1.stdout)
+        self.assertTrue(json.loads(p1.stdout)["success"])
+
+        # Corrupt b.bin on destination, repair via -m sfv_path
+        shutil.copyfile(os.path.join(sdir, "a.bin"), os.path.join(ddir, "a.bin"))
+        with open(os.path.join(ddir, "b.bin"), "wb") as f:
+            f.write(b"\x00" * len(b))
+        p2 = self._run("repair", sdir, ddir, "-m", sfv_path, "--json")
+        self.assertEqual(p2.returncode, 0, p2.stderr + p2.stdout)
+        j2 = json.loads(p2.stdout)
+        self.assertEqual(j2["repaired"], 1)
+        with open(os.path.join(ddir, "b.bin"), "rb") as f:
+            self.assertEqual(f.read(), b)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

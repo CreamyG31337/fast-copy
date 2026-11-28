@@ -48,6 +48,35 @@ Optional CLI flags:
 python server.py 8799 --no-browser
 ```
 
+## CLI Usage
+
+Run directly via `python fastcopy.py` (or add the folder to `PATH` and use `fastcopy`):
+
+```powershell
+# Verified, resumable local copy (auto-retries USB errors, saves .fastcopy.ckpt)
+python fastcopy.py copy E:\bigfile.iso C:\Games
+
+# Verify a release against a .torrent or checksum file (even in another folder)
+python fastcopy.py verify E:\bigfile.iso -m C:\Downloads\bigfile.torrent
+python fastcopy.py verify E:\Release -m C:\Checksums\release.sfv
+
+# Auto-discover inline .sfv / .md5 / .sha1 / .sha256 / .sha512 in subfolders
+python fastcopy.py verify E:\Release
+
+# Repair an existing corrupt copy on C: using .torrent or SFV (0 reads from E: for valid pieces/files)
+python fastcopy.py repair E:\bigfile.iso C:\Games -m C:\Downloads\bigfile.torrent
+python fastcopy.py repair E:\Release C:\Games\Release -m C:\Checksums\release.sfv
+
+# 4 MiB block-level delta repair without a manifest (local or SSH remote:path)
+python fastcopy.py repair E:\bigfile.iso C:\Games\bigfile.iso
+python fastcopy.py repair remote-nas:/volume1/share/bigfile.iso C:\Games\bigfile.iso
+
+# Launch the Web GUI
+python fastcopy.py serve 8787
+```
+
+Common flags: `--block-size <MB>`, `--retries <N>`, `--no-checkpoint`, `-q/--quiet`, `--json` (machine-readable summary). Press `Ctrl+C` once to cleanly flush and save a resume checkpoint.
+
 ## Testing
 
 Run the full unit and live-server test suite (uses a throwaway port and temp directories; never touches port `8787` or real remotes):
@@ -60,6 +89,7 @@ python test_delta_repair.py
 
 | File | Purpose |
 |---|---|
+| `fastcopy.py` / `fastcopy.bat` | Command-line interface (`copy`, `verify`, `repair`, `serve`) |
 | `server.py` | Local HTTP server, sequential job queue worker, and `rclone` / repair integration |
 | `delta_repair.py` | Block-verified local copy/repair, `.torrent` SHA-1 repair, SFV/MD5/SHA checksum engine, and SSH delta repair |
 | `static/index.html` | Single-file dark-mode Web UI (HTML/CSS/JS) |
