@@ -91,6 +91,21 @@ table.filelist { width: 100%; border-collapse: collapse; font-size: 13px; }
 .filelist tr.dir td.name { color: var(--text); cursor: pointer; }
 .filelist tr.dir:hover td { background: var(--panel2); }
 .filelist tr.selrow td { background: #1c2a45; }
+.filelist tr.dstmatch td { background: #132c22; }
+.matchtag {
+  display: inline-block; margin-left: 8px; padding: 1px 6px; border-radius: 4px;
+  font-size: 10.5px; font-weight: 600; background: #103528; color: var(--green);
+  vertical-align: middle;
+}
+.planbox {
+  font-family: var(--mono); font-size: 12px; color: var(--text);
+  background: #0c0e13; border: 1px solid var(--border); border-radius: 8px;
+  padding: 8px 12px; margin: -6px 0 12px; display: none;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.planbox .arrow { color: var(--accent); margin: 0 8px; font-weight: 700; }
+.planbox .tag-exists { color: var(--green); margin-left: 8px; }
+.planbox .tag-new { color: var(--muted); margin-left: 8px; }
 .filelist td.size, .filelist td.mtime, .filelist th.size, .filelist th.mtime { text-align: right; color: var(--muted); font-family: var(--mono); font-size: 12px; }
 .filelist .ic { margin-right: 7px; }
 .pane-foot { padding: 6px 12px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--border); }
@@ -175,6 +190,7 @@ details.joblog pre {
       </div>
       <div class="crumbs" id="srcCrumbs"></div>
       <div class="pathrow"><input id="srcPath" spellcheck="false" placeholder="path"><button id="srcGo">Go</button></div>
+      <div class="quick" id="srcQuick"></div>
       <div class="listwrap">
         <table class="filelist" id="srcTable">
           <thead><tr><th class="cbsel"><input type="checkbox" id="srcAll" title="select all"></th><th>Name</th><th class="size">Size</th><th class="mtime">Modified</th></tr></thead>
@@ -186,16 +202,16 @@ details.joblog pre {
 
     <section class="pane">
       <div class="pane-head">
-        <span class="pane-title">Destination</span>
+        <span class="pane-title">Dest Folder</span>
         <select id="dstRemote" class="remote-sel"></select>
         <button id="dstUp" title="Up one level">↑ Up</button>
       </div>
       <div class="crumbs" id="dstCrumbs"></div>
-      <div class="pathrow"><input id="dstPath" spellcheck="false" placeholder="path"><button id="dstGo">Go</button></div>
+      <div class="pathrow"><input id="dstPath" spellcheck="false" placeholder="destination folder path"><button id="dstGo">Go</button></div>
       <div class="quick" id="dstQuick"></div>
       <div class="listwrap">
         <table class="filelist nocheck" id="dstTable">
-          <thead><tr><th class="cbsel"></th><th>Name</th><th class="size">Size</th><th class="mtime">Modified</th></tr></thead>
+          <thead><tr><th class="cbsel"></th><th>Name (click folders to navigate)</th><th class="size">Size</th><th class="mtime">Modified</th></tr></thead>
           <tbody id="dstBody"></tbody>
         </table>
       </div>
@@ -213,6 +229,7 @@ details.joblog pre {
     <button id="btnClearManifest" class="ghost" title="Clear checksum/.torrent file" style="display:none">✕</button>
     <span id="selInfo">nothing selected</span>
   </div>
+  <div id="planBox" class="planbox"></div>
   <p class="hint"><strong>Verify Source</strong> checks source files against a picked <code>.torrent</code>/<code>.sfv</code>/<code>.md5</code>/<code>.sha256</code> (or auto-detects inline checksums in subfolders). <strong>Verify &amp; Repair → Dest</strong> scans destination first and reads only bad pieces/files from source.</p>
 
   <section class="queue">
@@ -318,7 +335,7 @@ function setPaneRemote(side, remote) {
     else p = (state.remotes.find(r => r.name === remote) || {}).defaultRoot || "/";
   }
   s.path = p;
-  $("dstQuick").style.display = side === "dst" && remote === "local" ? "flex" : "none";
+  $(side + "Quick").style.display = remote === "local" ? "flex" : "none";
   renderPane(side);
   loadList(side);
 }
@@ -328,7 +345,8 @@ function renderPane(side) {
   $(side + "Path").value = s.path;
   renderCrumbs(side);
   renderList(side);
-  renderQuick();
+  renderQuick(side);
+  renderSelInfo();
 }
 function navigate(side, path) {
   state[side].path = path;
@@ -353,6 +371,8 @@ async function loadList(side) {
   s.entries = res.entries || [];
   if (side === "src") { s.selected.clear(); }
   renderList(side);
+  if (side === "src") renderList("dst");
+  renderSelInfo();
   const dirs = s.entries.filter(e => e.isDir).length;
   let meta = s.entries.length + " entries (" + dirs + " folders)";
   if (res.free != null) meta += " · " + fmtBytes(res.free) + " free";
@@ -400,13 +420,17 @@ function renderList(side) {
     body.appendChild(tr);
     return;
   }
+  const selLower = new Set(Array.from(state.src.selected).map(x => x.toLowerCase()));
   for (const e of s.entries) {
     const tr = document.createElement("tr");
     if (e.isDir) tr.className = "dir";
     if (side === "src" && s.selected.has(e.name)) tr.classList.add("selrow");
+    const isDstMatch = side === "dst" && selLower.has(e.name.toLowerCase());
+    if (isDstMatch) tr.classList.add("dstmatch");
     tr.innerHTML =
       '<td class="cbsel"></td>' +
-      '<td class="name"><span class="ic">' + (e.isDir ? "📁" : "📄") + "</span>" + esc(e.name) + "</td>" +
+      '<td class="name"><span class="ic">' + (e.isDir ? "📁" : "📄") + "</span>" + esc(e.name) +
+      (isDstMatch ? '<span class="matchtag">existing target</span>' : "") + "</td>" +
       '<td class="size">' + (e.isDir ? "—" : fmtBytes(e.size)) + "</td>" +
       '<td class="mtime">' + fmtTime(e.modTime) + "</td>";
     if (side === "src") {
@@ -417,6 +441,7 @@ function renderList(side) {
       cb.onchange = () => {
         if (cb.checked) s.selected.add(e.name); else s.selected.delete(e.name);
         tr.classList.toggle("selrow", cb.checked);
+        renderList("dst");
         renderSelInfo();
       };
       tr.firstChild.appendChild(cb);
@@ -435,30 +460,66 @@ function renderList(side) {
         cb.checked = !cb.checked;
         if (cb.checked) s.selected.add(e.name); else s.selected.delete(e.name);
         tr.classList.toggle("selrow", cb.checked);
+        renderList("dst");
         renderSelInfo();
+      };
+    } else if (side === "dst") {
+      tr.onclick = () => {
+        toast("Destination is the folder shown above (" + (state.dst.path || "pick a folder") + "). Select the file on the left (Source) pane.", true);
       };
     }
     body.appendChild(tr);
   }
 }
-function renderQuick() {
-  const el = $("dstQuick");
-  el.innerHTML = "";
-  if (state.dst.remote !== "local") return;
-  for (const p of state.quick) {
-    const b = document.createElement("button");
-    b.textContent = p;
-    b.onclick = () => { state.dst.path = p; remember("dst"); renderPane("dst"); loadList("dst"); };
-    el.appendChild(b);
+function renderQuick(side) {
+  const sides = side ? [side] : ["src", "dst"];
+  for (const sd of sides) {
+    const el = $(sd + "Quick");
+    if (!el) continue;
+    el.innerHTML = "";
+    if (state[sd].remote !== "local") continue;
+    for (const p of state.quick) {
+      const b = document.createElement("button");
+      b.textContent = p;
+      b.onclick = () => { state[sd].path = p; remember(sd); renderPane(sd); loadList(sd); };
+      el.appendChild(b);
+    }
   }
 }
 function renderSelInfo() {
-  const s = state.src;
+  const s = state.src, d = state.dst;
   const n = s.selected.size;
-  if (!n) { $("selInfo").textContent = "nothing selected"; return; }
+  const plan = $("planBox");
+  if (!n) {
+    $("selInfo").textContent = "nothing selected";
+    if (plan) plan.style.display = "none";
+    return;
+  }
   let bytes = 0;
-  for (const e of s.entries) if (s.selected.has(e.name)) bytes += e.size || 0;
+  const picked = [];
+  for (const e of s.entries) {
+    if (s.selected.has(e.name)) { bytes += e.size || 0; picked.push(e); }
+  }
   $("selInfo").textContent = n + " selected" + (bytes > 0 ? " · ~" + fmtBytes(bytes) : "");
+  if (!plan) return;
+  const dstNames = new Set((d.entries || []).map(e => e.name.toLowerCase()));
+  if (picked.length === 1) {
+    const it = picked[0];
+    const srcFull = (s.remote === "local" ? "" : s.remote + ":") + joinPath(s.remote, s.path, it.name);
+    const dstFull = (d.remote === "local" ? "" : d.remote + ":") + (d.path ? joinPath(d.remote, d.path, it.name) : "(pick a destination folder)");
+    const exists = d.path && dstNames.has(it.name.toLowerCase());
+    plan.innerHTML =
+      esc(srcFull) + '<span class="arrow">→</span>' + esc(dstFull) +
+      (d.path ? (exists ? '<span class="tag-exists">✓ exists on dest (will verify &amp; patch in place)</span>' : '<span class="tag-new">(new on dest)</span>') : "");
+  } else {
+    const dstDir = (d.remote === "local" ? "" : d.remote + ":") + (d.path || "(pick a destination folder)");
+    const matchCount = picked.filter(it => dstNames.has(it.name.toLowerCase())).length;
+    plan.innerHTML =
+      esc(picked.length + " items from " + (s.path || s.remote)) +
+      '<span class="arrow">→</span>' + esc(dstDir) +
+      (matchCount ? '<span class="tag-exists">✓ ' + matchCount + " already on dest</span>" : "");
+  }
+  plan.style.display = "block";
 }
 
 /* ---------------- queueing ---------------- */
@@ -682,7 +743,7 @@ async function init() {
     const s = state.src;
     if ($("srcAll").checked) s.entries.forEach(e => s.selected.add(e.name));
     else s.selected.clear();
-    renderList("src"); renderSelInfo();
+    renderList("src"); renderList("dst"); renderSelInfo();
   };
   $("btnCopy").onclick = () => queueJob("copy");
   $("btnVerify").onclick = () => queueJob("verify");
