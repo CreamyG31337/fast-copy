@@ -356,6 +356,7 @@ async function loadList(side) {
   const dirs = s.entries.filter(e => e.isDir).length;
   let meta = s.entries.length + " entries (" + dirs + " folders)";
   if (res.free != null) meta += " · " + fmtBytes(res.free) + " free";
+  if (side === "dst") meta += " · files are copied/repaired into this folder";
   $(side + "Meta").textContent = meta;
 }
 function renderCrumbs(side) {
@@ -426,6 +427,16 @@ function renderList(side) {
       } else {
         tr.querySelector(".name").onclick = () => navigate(side, joinPath(s.remote, s.path, e.name));
       }
+    } else if (side === "src") {
+      tr.style.cursor = "pointer";
+      tr.onclick = () => {
+        const cb = tr.querySelector('input[type="checkbox"]');
+        if (!cb) return;
+        cb.checked = !cb.checked;
+        if (cb.checked) s.selected.add(e.name); else s.selected.delete(e.name);
+        tr.classList.toggle("selrow", cb.checked);
+        renderSelInfo();
+      };
     }
     body.appendChild(tr);
   }
