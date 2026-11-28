@@ -990,6 +990,46 @@ class TestCLI(unittest.TestCase):
         with open(os.path.join(ddir, "b.bin"), "rb") as f:
             self.assertEqual(f.read(), b)
 
+    def test_cli_dry_run_and_safety_checks(self):
+        piece_len = 256 * 1024
+        sf = os.path.join(self.src, "dry.iso")
+        content = make_file(sf, 4, piece_len, seed=31)
+        tor = make_single_torrent("dry.iso", content, piece_len)
+        tor_path = os.path.join(self.dir, "dry.torrent")
+        with open(tor_path, "wb") as f:
+            f.write(tor)
+
+        # 1. copy --dry-run writes nothing
+        p1 = self._run("copy", sf, self.dst, "--dry-run", "--json")
+        self.assertEqual(p1.returncode, 0, p1.stderr + p1.stdout)
+        j1 = json.loads(p1.stdout)
+        self.assertTrue(j1["dry_run"])
+        self.assertFalse(os.path.exists(os.path.join(self.dst, "dry.iso")))
+
+        # 2. repair --dry-run with .torrent reports bad pieces without modifying destination
+        df = os.path.join(self.dst, "dry.iso")
+        buf = bytearray(content)
+        buf[2 * piece_len: 2 * piece_len + 16] = b"\x00" * 16
+        with open(df, "wb") as f:
+            f.write(buf)
+        p2 = self._run("repair", sf, self.dst, "-m", tor_path, "-n", "--json")
+        self.assertEqual(p2.returncode, 0, p2.stderr + p2.stdout)
+        j2 = json.loads(p2.stdout)
+        self.assertTrue(j2["dry_run"])
+        self.assertEqual(j2["bad"], 1)
+        with open(df, "rb") as f:
+            self.assertEqual(f.read(), bytes(buf))  # untouched!
+
+        # 3. Safety checks: folder copied into itself & protected Windows path
+        nested = os.path.join(self.src, "sub")
+        os.makedirs(nested, exist_ok=True)
+        with self.assertRaises(delta_repair.DeltaError):
+            delta_repair.check_local_transfer_safety(self.src, nested, is_dir=True)
+        if os.name == "nt":
+            sys_drive = os.environ.get("SystemDrive", "C:").rstrip("\\") + "\\"
+            with self.assertRaises(delta_repair.DeltaError):
+                delta_repair.check_local_transfer_safety(sf, os.path.join(sys_drive, "Windows", "dry.iso"), is_dir=False)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

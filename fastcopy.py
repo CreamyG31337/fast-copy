@@ -173,6 +173,31 @@ def _emit_json(obj: dict) -> None:
     sys.stdout.flush()
 
 
+def _dry_run_local_plan(src_p: str, dst_p: str, is_dir: bool) -> dict:
+    """Inspect local source & destination without writing any bytes."""
+    pairs: list[tuple[str, str, int]] = []
+    if is_dir:
+        for dirpath, dirnames, filenames in os.walk(src_p):
+            dirnames.sort()
+            rel = os.path.relpath(dirpath, src_p)
+            tdir = dst_p if rel == "." else os.path.join(dst_p, rel)
+            for fn in sorted(filenames):
+                sp = os.path.join(dirpath, fn)
+                dp = os.path.join(tdir, fn)
+                pairs.append((sp, dp, os.path.getsize(sp)))
+    else:
+        pairs.append((src_p, dst_p, os.path.getsize(src_p)))
+    total_bytes = sum(sz for _, _, sz in pairs)
+    existing = sum(1 for _, dp, _ in pairs if os.path.isfile(dp))
+    return {
+        "files": len(pairs),
+        "existing_on_dest": existing,
+        "new_files": len(pairs) - existing,
+        "total_bytes": total_bytes,
+        "sample": [{"src": sp, "dst": dp, "size": sz, "exists": os.path.isfile(dp)} for sp, dp, sz in pairs[:20]],
+    }
+
+
 def cmd_copy(args, ui: ProgressUI, cancel_flag: list[bool]) -> int:
     src_rem, src_p = _split_remote(args.src)
     dst_rem, dst_p = _split_remote(args.dst)
@@ -187,10 +212,13 @@ def cmd_copy(args, ui: ProgressUI, cancel_flag: list[bool]) -> int:
             "--low-level-retries", str(args.retries),
             "--progress",
         ]
+        if args.dry_run:
+            cmd.append("--dry-run")
         ui.log("$ " + subprocess.list2cmdline(cmd))
         proc = subprocess.run(cmd)
         if args.json:
-            _emit_json({"success": proc.returncode == 0, "mode": "rclone-copy", "returncode": proc.returncode})
+            _emit_json({"success": proc.returncode == 0, "dry_run": bool(args.dry_run),
+                        "mode": "rclone-copy", "returncode": proc.returncode})
         return proc.returncode
 
     if not os.path.exists(src_p):
@@ -198,6 +226,17 @@ def cmd_copy(args, ui: ProgressUI, cancel_flag: list[bool]) -> int:
     is_dir = os.path.isdir(src_p)
     if not is_dir and os.path.isdir(dst_p):
         dst_p = os.path.join(dst_p, os.path.basename(src_p))
+
+    delta_repair.check_local_transfer_safety(src_p, dst_p, is_dir=is_dir)
+
+    if args.dry_run:
+        plan = _dry_run_local_plan(src_p, dst_p, is_dir)
+        ui.log(f"[dry-run:copy] {src_p} -> {dst_p}")
+        ui.log(f"[dry-run:copy] {plan['files']} file(s), {_fmt_bytes(plan['total_bytes'])} total "
+               f"({plan['existing_on_dest']} existing on dest, {plan['new_files']} new)")
+        if args.json:
+            _emit_json({"success": True, "dry_run": True, "mode": "copy", **plan})
+        return 0
 
     res = delta_repair.local_verified_copy_paths(
         src_p, dst_p,
@@ -277,8 +316,49 @@ def cmd_repair(args, ui: ProgressUI, cancel_flag: list[bool]) -> int:
     if not is_dir and os.path.isdir(dst_p):
         dst_p = os.path.join(dst_p, os.path.basename(src_p))
 
+    delta_repair.check_local_transfer_safety(src_p, dst_p, is_dir=is_dir)
+
     m_bytes, m_kind, m_name = _load_manifest(args.manifest)
     block_bytes = args.block_size * 1024 * 1024
+
+    if args.dry_run:
+        if m_kind == "torrent" and m_bytes is not None:
+            if not os.path.exists(dst_p):
+                t = delta_repair.parse_torrent(m_bytes)
+                res = {"kind": "torrent", "total": len(t["pieces"]), "ok": 0,
+                       "bad": len(t["pieces"]), "missing": 1, "bad_items": ["destination missing"]}
+            else:
+                res = delta_repair.torrent_verify_local(
+                    m_bytes, dst_p, is_dir=is_dir,
+                    log=ui.log, progress_cb=ui.progress,
+                    cancel_check=lambda: cancel_flag[0],
+                    chunk_size=block_bytes,
+                )
+            ui.finish()
+            ui.log(f"[dry-run:torrent-repair] would fetch {res['bad']}/{res['total']} bad piece(s) from {src_p} -> {dst_p}")
+            if args.json:
+                _emit_json({"success": True, "dry_run": True, "mode": "torrent-repair", **res})
+            return 0
+        if m_kind == "checksum" and m_bytes is not None:
+            res = delta_repair.checksum_verify_local(
+                dst_p, is_dir=is_dir,
+                manifest_bytes=m_bytes, manifest_name=m_name,
+                log=ui.log, progress_cb=ui.progress,
+                cancel_check=lambda: cancel_flag[0],
+                chunk_size=block_bytes,
+            )
+            ui.finish()
+            need = res["bad"] + res["missing"]
+            ui.log(f"[dry-run:checksum-repair] would copy/repair {need}/{res['total']} file(s) from {src_p} -> {dst_p}")
+            if args.json:
+                _emit_json({"success": True, "dry_run": True, "mode": "checksum-repair", **res})
+            return 0
+        plan = _dry_run_local_plan(src_p, dst_p, is_dir)
+        ui.log(f"[dry-run:delta-repair] would verify & patch {plan['files']} file(s) "
+               f"({_fmt_bytes(plan['total_bytes'])}) from {src_p} -> {dst_p}")
+        if args.json:
+            _emit_json({"success": True, "dry_run": True, "mode": "delta-repair", **plan})
+        return 0
 
     if m_kind == "torrent" and m_bytes is not None:
         res = delta_repair.torrent_repair_local(
@@ -346,6 +426,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_copy = sub.add_parser("copy", help="Verified, resumable copy (local or remote:path)")
     sp_copy.add_argument("src", help="Source file, folder, or remote:path")
     sp_copy.add_argument("dst", help="Destination file, folder, or remote:path")
+    sp_copy.add_argument("-n", "--dry-run", action="store_true", help="Show what would be copied without writing anything")
     sp_copy.add_argument("--no-checkpoint", action="store_true", help="Disable .fastcopy.ckpt resume sidecar")
     add_common(sp_copy)
     sp_copy.set_defaults(func=cmd_copy)
@@ -362,6 +443,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_rep.add_argument("dst", help="Destination file or folder")
     sp_rep.add_argument("-m", "--manifest", default=None,
                         help="Path to .torrent or checksum file (scans destination first, reads ONLY bad pieces/files from source)")
+    sp_rep.add_argument("-n", "--dry-run", action="store_true", help="Scan destination and report what would be repaired without writing anything")
     sp_rep.add_argument("--no-checkpoint", action="store_true", help="Disable .fastcopy.ckpt resume sidecar")
     sp_rep.add_argument("--dir", action="store_true", help="Treat remote SSH source as a folder")
     add_common(sp_rep)

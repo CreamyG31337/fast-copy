@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import time
@@ -322,6 +323,61 @@ def repair_item(ssh_host: str, remote_os_path: str, local_path: str, *,
 
 
 # ---------------------------------------------------------------- local verified copy/repair
+
+def check_local_transfer_safety(src_path: str, dst_path: str, *, is_dir: bool = False) -> None:
+    """Catch obvious footguns before writing: recursive copy, OS-on-OS, and insufficient disk space."""
+    src_abs = os.path.normcase(os.path.abspath(src_path))
+    dst_abs = os.path.normcase(os.path.abspath(dst_path))
+
+    # 1. Same path or copying a folder into itself (infinite recursion)
+    if src_abs == dst_abs:
+        raise DeltaError(f"source and destination are the same path: {src_path}")
+    if is_dir:
+        try:
+            if os.path.commonpath([src_abs, dst_abs]) == src_abs:
+                raise DeltaError(f"refusing to copy a folder into itself: {src_path} -> {dst_path}")
+        except ValueError:
+            pass  # different drives
+
+    # 2. Protected OS directories / OS-on-OS overwrite (Windows)
+    if os.name == "nt":
+        sys_drive = os.path.normcase(os.environ.get("SystemDrive", "C:").rstrip("\\") + "\\")
+        protected = [
+            os.path.join(sys_drive, "windows"),
+            os.path.join(sys_drive, "program files"),
+            os.path.join(sys_drive, "program files (x86)"),
+            os.path.join(sys_drive, "programdata"),
+        ]
+        for prot in protected:
+            if dst_abs == prot or dst_abs.startswith(prot + "\\"):
+                raise DeltaError(f"refusing to write into protected OS directory: {dst_path}")
+        # OS-on-OS: copying a drive or folder containing a Windows directory onto C:\
+        if is_dir and dst_abs == sys_drive and os.path.isdir(os.path.join(src_path, "Windows")):
+            raise DeltaError(f"refusing to copy an OS folder/drive onto {sys_drive}: {src_path} -> {dst_path}")
+
+    # 3. Free space check on destination drive for single files (accounting for existing dst size)
+    if not is_dir and os.path.isfile(src_path):
+        try:
+            src_sz = os.path.getsize(src_path)
+            existing_dst = os.path.getsize(dst_path) if os.path.isfile(dst_path) else 0
+            needed = max(0, src_sz - existing_dst)
+            if needed > 0:
+                probe = os.path.dirname(os.path.abspath(dst_path))
+                while probe and not os.path.exists(probe):
+                    parent = os.path.dirname(probe)
+                    if parent == probe:
+                        break
+                    probe = parent
+                if probe and os.path.exists(probe):
+                    free = shutil.disk_usage(probe).free
+                    if free < needed:
+                        raise DeltaError(
+                            f"not enough free space on destination: need {_hum(needed)}, "
+                            f"only {_hum(free)} free"
+                        )
+        except OSError:
+            pass
+
 
 def _ckpt_path(dst_path: str) -> str:
     return dst_path + ".fastcopy.ckpt"

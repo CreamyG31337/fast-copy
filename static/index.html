@@ -654,6 +654,7 @@ function activeCard(j) {
     '<div class="card-top">' +
       '<span class="badge ' + (j.paused ? "paused" : "run") + '">' + (j.paused ? "paused" : "running") + "</span>" +
       '<span class="badge queued">' + esc(j.mode) + "</span>" +
+      (j.manifest ? '<span class="badge done">' + esc(j.manifest) + "</span>" : "") +
       '<span class="joblabel">' + esc(j.label) + "</span>" +
       '<div class="btns">' +
         '<button data-act="' + (j.paused ? "resume" : "pause") + '" data-id="' + j.id + '">' + (j.paused ? "Resume" : "Pause") + "</button>" +
@@ -674,8 +675,15 @@ function activeCard(j) {
   "</div>";
 }
 function queuedRow(j) {
+  const names = (j.itemNames || []);
+  const preview = names.length > 1
+    ? '<div style="padding:2px 12px 8px 72px;color:var(--muted);font-family:var(--mono);font-size:11.5px">' +
+        names.map(esc).join(", ") + (j.itemCount > names.length ? " …" : "") +
+      "</div>"
+    : "";
   return '<div class="rowline">' +
-    '<span class="badge queued">queued</span>' +
+    '<span class="badge queued">' + esc(j.mode || "queued") + "</span>" +
+    (j.manifest ? '<span class="badge done">' + esc(j.manifest) + "</span>" : "") +
     '<span class="joblabel">' + esc(j.label) + "</span>" +
     '<span style="color:var(--muted);font-size:12px">' + j.itemCount + " item(s)" + (j.estBytes ? " · ~" + fmtBytes(j.estBytes) : "") + "</span>" +
     '<div class="rowbtns">' +
@@ -684,7 +692,7 @@ function queuedRow(j) {
       '<button class="ghost" data-act="down" data-id="' + j.id + '" title="move down">↓</button>' +
       '<button class="ghost danger" data-act="remove" data-id="' + j.id + '" title="remove">✕</button>' +
     "</div>" +
-  "</div>";
+  "</div>" + preview;
 }
 function historyRow(j) {
   const badge = j.state === "done" ? "done" : j.state === "failed" ? "failed" : "cancelled";

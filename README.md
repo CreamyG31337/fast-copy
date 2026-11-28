@@ -75,7 +75,7 @@ python fastcopy.py repair remote-nas:/volume1/share/bigfile.iso C:\Games\bigfile
 python fastcopy.py serve 8787
 ```
 
-Common flags: `--block-size <MB>`, `--retries <N>`, `--no-checkpoint`, `-q/--quiet`, `--json` (machine-readable summary). Press `Ctrl+C` once to cleanly flush and save a resume checkpoint.
+Common flags: `-n/--dry-run` (preview what would be copied/repaired without writing), `--block-size <MB>`, `--retries <N>`, `--no-checkpoint`, `-q/--quiet`, `--json` (machine-readable summary). Press `Ctrl+C` once to cleanly flush and save a resume checkpoint.
 
 ## Testing
 

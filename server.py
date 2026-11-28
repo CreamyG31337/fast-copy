@@ -839,6 +839,8 @@ def job_brief(job: dict) -> dict:
     out = {
         "id": job["id"], "mode": job["mode"], "state": job["state"],
         "label": label, "itemCount": len(items),
+        "itemNames": [it["name"] for it in items[:20]],
+        "manifest": job.get("manifestName") or "",
         "estBytes": job["estBytes"], "doneBytes": job["doneBytes"],
         "createdAt": job["createdAt"], "startedAt": job["startedAt"],
         "endedAt": job["endedAt"], "paused": job["paused"],
@@ -934,6 +936,15 @@ def api_queue(data: dict) -> tuple[dict, int]:
                     return {"error": "source and destination folder cannot be the same"}, 400
             elif src_path.rstrip("/") == dst_path.rstrip("/"):
                 return {"error": "source and destination folder cannot be the same"}, 400
+        if mode != "verify" and src_remote == LOCAL_NAME and dst_remote == LOCAL_NAME:
+            try:
+                delta_repair.check_local_transfer_safety(
+                    os.path.join(src_path, name),
+                    os.path.join(dst_path, name),
+                    is_dir=bool(it.get("isDir")),
+                )
+            except delta_repair.DeltaError as exc:
+                return {"error": str(exc)}, 400
         try:
             size = float(it.get("size") or 0)
         except (TypeError, ValueError):
