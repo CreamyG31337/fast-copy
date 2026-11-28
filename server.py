@@ -928,6 +928,12 @@ def api_queue(data: dict) -> tuple[dict, int]:
             return {"error": f"item {i + 1}: missing local source path"}, 400
         if mode != "verify" and dst_remote == LOCAL_NAME and not dst_path:
             return {"error": "pick an actual local destination folder (not the drive list)"}, 400
+        if mode != "verify" and src_remote == dst_remote:
+            if src_remote == LOCAL_NAME:
+                if os.path.normcase(os.path.abspath(src_path)) == os.path.normcase(os.path.abspath(dst_path)):
+                    return {"error": "source and destination folder cannot be the same"}, 400
+            elif src_path.rstrip("/") == dst_path.rstrip("/"):
+                return {"error": "source and destination folder cannot be the same"}, 400
         try:
             size = float(it.get("size") or 0)
         except (TypeError, ValueError):

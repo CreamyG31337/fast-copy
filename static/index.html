@@ -58,8 +58,15 @@ header {
 .settings input#setChunk { width: 66px; font-family: var(--mono); }
 
 main { max-width: 1500px; margin: 0 auto; padding: 16px; }
-.panes { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-@media (max-width: 980px) { .panes { grid-template-columns: 1fr; } }
+.panes { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 10px; align-items: stretch; }
+.midbar { display: flex; flex-direction: column; justify-content: center; gap: 8px; }
+.midbar button { padding: 7px 10px; font-size: 14px; font-weight: 700; line-height: 1; }
+@media (max-width: 980px) {
+  .panes { grid-template-columns: 1fr; }
+  .midbar { flex-direction: row; }
+}
+button:disabled { opacity: .45; cursor: not-allowed; }
+.planbox .tag-warn { color: var(--amber); margin-left: 8px; font-weight: 600; }
 
 .pane { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
 .pane-head {
@@ -199,6 +206,12 @@ details.joblog pre {
       </div>
       <div class="pane-foot" id="srcMeta">—</div>
     </section>
+
+    <div class="midbar">
+      <button id="btnSwap" title="Swap Source and Destination">⇄</button>
+      <button id="btnSrcToDst" title="Copy Source path → Destination">→</button>
+      <button id="btnDstToSrc" title="Copy Destination path → Source">←</button>
+    </div>
 
     <section class="pane">
       <div class="pane-head">
@@ -487,13 +500,37 @@ function renderQuick(side) {
     }
   }
 }
+function normCompare(remote, p) {
+  p = (p || "").trim();
+  if (remote === "local") {
+    p = p.replace(/\//g, "\\").replace(/\\+$/, "");
+    if (/^[A-Za-z]:$/.test(p)) p += "\\";
+    return p.toLowerCase();
+  }
+  p = p.replace(/\/+$/, "");
+  return p || "/";
+}
+function isSameFolder() {
+  return state.src.remote === state.dst.remote &&
+    normCompare(state.src.remote, state.src.path) === normCompare(state.dst.remote, state.dst.path);
+}
 function renderSelInfo() {
   const s = state.src, d = state.dst;
   const n = s.selected.size;
   const plan = $("planBox");
+  const same = isSameFolder();
+  $("btnCopy").disabled = same;
+  $("btnRepair").disabled = same;
   if (!n) {
     $("selInfo").textContent = "nothing selected";
-    if (plan) plan.style.display = "none";
+    if (plan) {
+      if (same && s.path) {
+        plan.innerHTML = '<span class="tag-warn">⚠ Source and Destination are the same folder — change one before copying or repairing.</span>';
+        plan.style.display = "block";
+      } else {
+        plan.style.display = "none";
+      }
+    }
     return;
   }
   let bytes = 0;
@@ -504,6 +541,11 @@ function renderSelInfo() {
   $("selInfo").textContent = n + " selected" + (bytes > 0 ? " · ~" + fmtBytes(bytes) : "");
   if (!plan) return;
   const dstNames = new Set((d.entries || []).map(e => e.name.toLowerCase()));
+  if (same) {
+    plan.innerHTML = '<span class="tag-warn">⚠ Source and Destination are the same folder — pick a different destination folder.</span>';
+    plan.style.display = "block";
+    return;
+  }
   if (picked.length === 1) {
     const it = picked[0];
     const srcFull = (s.remote === "local" ? "" : s.remote + ":") + joinPath(s.remote, s.path, it.name);
@@ -545,6 +587,7 @@ async function queueJob(mode) {
     if (state.src.remote !== "local") { toast("Verify Source currently requires a local source drive."); return; }
   } else {
     if (state.dst.remote === "local" && !state.dst.path) { toast("Pick an actual destination folder, not the drive list."); return; }
+    if (isSameFolder()) { toast("Source and Destination cannot be the same folder."); return; }
   }
   if (mode === "repair") {
     if (state.dst.remote !== "local") { toast("Delta repair patches a local copy — destination must be local."); return; }
@@ -749,6 +792,23 @@ async function init() {
   $("btnCopy").onclick = () => queueJob("copy");
   $("btnVerify").onclick = () => queueJob("verify");
   $("btnRepair").onclick = () => queueJob("repair");
+  const applyPane = (side, remote, path) => {
+    state[side].remote = remote;
+    state[side].path = path;
+    try { localStorage.setItem("fc_remote_" + side, remote); } catch (e) {}
+    remember(side);
+    $(side + "Quick").style.display = remote === "local" ? "flex" : "none";
+    renderPane(side);
+    loadList(side);
+  };
+  $("btnSwap").onclick = () => {
+    const sr = state.src.remote, sp = state.src.path;
+    const dr = state.dst.remote, dp = state.dst.path;
+    applyPane("src", dr, dp);
+    applyPane("dst", sr, sp);
+  };
+  $("btnSrcToDst").onclick = () => applyPane("dst", state.src.remote, state.src.path);
+  $("btnDstToSrc").onclick = () => applyPane("src", state.dst.remote, state.dst.path);
   const syncManifestUI = () => {
     const has = !!(state.manifest.b64 || ($("manifestPath").value || "").trim());
     $("btnClearManifest").style.display = has ? "inline-block" : "none";
