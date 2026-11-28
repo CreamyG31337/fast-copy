@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>fast-copy</title>
+<link rel="icon" type="image/svg+xml" href="/static/icon.svg">
 <style>
 :root {
   --bg: #0f1115;
@@ -174,20 +175,31 @@ details.joblog pre {
 }
 #toast.ok { background: #14251c; color: #a5ecC7; border-color: var(--green); }
 .hint { color: var(--muted); font-size: 12px; margin: 4px 0 0; }
+.brand img { width: 26px; height: 26px; vertical-align: -7px; margin-right: 8px; }
+.dmap { margin-top: 10px; }
+.dmap-head { display: flex; gap: 12px; flex-wrap: wrap; align-items: baseline; color: var(--muted); font-size: 12px; font-family: var(--mono); }
+.dmap-head .ttl { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60%; }
+.dmap canvas { display: block; width: 100%; margin-top: 6px; border-radius: 4px; background: #0a0c10; }
+.legend { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 6px; font-size: 11px; color: var(--muted); }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+button.force { border-color: var(--amber); color: var(--amber); }
+.banner { background: #2a2414; border: 1px solid #5a4a1a; color: #f3d48a; border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; font-size: 13px; display: none; }
 </style>
 </head>
 <body>
 <header>
-  <div class="brand"><span class="logo">⇅</span>fast-copy<span class="sub">multi-stream rclone over the tailnet</span></div>
+  <div class="brand"><img src="/static/icon.svg" alt="">fast-copy<span class="sub">verified copy &amp; repair — local, SSH or rclone</span></div>
   <div class="settings">
     <label>streams <input id="setStreams" type="number" min="1" max="64" value="1"></label>
     <label>transfers <input id="setTransfers" type="number" min="1" max="64" value="6"></label>
     <label>sftp chunk <input id="setChunk" value="64k"></label>
     <label title="Auto-split large remote files into 100 MiB chunks over SSH for drop-proof resume"><input id="setSplit" type="checkbox" checked style="width:auto"> split &gt;500MB</label>
+    <label title="Paranoid mode: after copying/repairing, re-read the ENTIRE destination and check every block again (slower)"><input id="setVerifyAfter" type="checkbox" style="width:auto"> verify after copy</label>
   </div>
 </header>
 
 <main>
+  <div id="rcloneBanner" class="banner">rclone is not installed, so only local drives are available. Local copy, verify and repair work fine; for remotes run <code>winget install Rclone.Rclone</code> and restart fast-copy.</div>
   <div class="panes">
     <section class="pane">
       <div class="pane-head">
@@ -261,7 +273,7 @@ const state = {
   quick: [],
   src: { remote: "local", path: "", entries: [], selected: new Set(), loading: false },
   dst: { remote: "local", path: "C:\\Games", entries: [], loading: false },
-  settings: { streams: 1, transfers: 6, chunk: "64k", splitBigFiles: true },
+  settings: { streams: 1, transfers: 6, chunk: "64k", splitBigFiles: true, verifyAfter: false },
   manifest: { name: "", b64: "", path: "" },
   polling: null,
 };
@@ -602,7 +614,14 @@ async function queueJob(mode) {
   } else if (mPath) {
     payload.manifestPath = mPath;
   }
-  const res = await api("/api/queue", payload);
+  let res = await api("/api/queue", payload);
+  if (res.confirm) {
+    const msg = "Please double-check — this looks unusual:\n\n• " + res.confirm.join("\n• ") +
+      (res.more ? "\n…and " + res.more + " more" : "") + "\n\nQueue it anyway?";
+    if (!confirm(msg)) { toast("Nothing was queued.", true); return; }
+    payload.confirmed = true;
+    res = await api("/api/queue", payload);
+  }
   if (res.error) { toast("Queue failed: " + res.error); return; }
   state.src.selected.clear();
   renderList("src");
@@ -634,6 +653,7 @@ function renderQueue(st) {
     html += '<div class="card">' + history.map(historyRow).join("") + "</div>";
   }
   area.innerHTML = html;
+  drawMaps(area);
   for (const id of openLogs) {
     const pre = area.querySelector('pre[data-logfor="' + id + '"]');
     if (!pre) continue;
@@ -670,6 +690,7 @@ function activeCard(j) {
       "<span>item " + (j.itemIndex + 1) + "/" + j.itemCount + (j.itemName ? " · " + esc(j.itemName) : "") + "</span>" +
     "</div>" +
     (files ? '<div class="curfiles">' + files + "</div>" : "") +
+    mapBlock(j) +
     (j.errors && j.errors.length ? '<div class="errs">' + j.errors.map(esc).join("<br>") + "</div>" : "") +
     logBlock(j.id) +
   "</div>";
@@ -704,12 +725,57 @@ function historyRow(j) {
       " · avg " + fmtSpeed(j.avgSpeed) + " · " + fmtDur(j.elapsed) +
     "</span>" +
     '<div class="rowbtns">' +
-      '<button data-act="retry" data-id="' + j.id + '" title="rclone skips files already copied">Retry / Resume</button>' +
+      (j.needsForce ? '<button class="force" data-act="retry" data-force="1" data-id="' + j.id + '" title="The destination did not look like a copy of the source, so nothing was written. Force overwrites it.">Force overwrite…</button>' : "") +
+      '<button data-act="retry" data-id="' + j.id + '" title="already-verified data is skipped">Retry / Resume</button>' +
       '<button class="ghost danger" data-act="remove" data-id="' + j.id + '" title="remove">✕</button>' +
     "</div>" +
   "</div>" +
   (j.errors && j.errors.length ? '<div class="errs">' + j.errors.map(esc).join("<br>") + "</div>" : "") +
+  (j.map && j.map.n > 0 && j.state !== "cancelled" ? '<div style="padding:0 12px 8px">' + mapBlock(j) + "</div>" : "") +
   logBlock(j.id);
+}
+/* ---------------- damage map ---------------- */
+const MAP_STYLE = {
+  "o": ["#2e9e6a", "OK"], "x": ["#ff5c5c", "damaged"], "m": ["#a14a6a", "missing"],
+  "r": ["#f0b429", "repairing"], "R": ["#ffd76a", "repaired"], "c": ["#4f8cff", "copied"],
+  "?": ["#7a6ea8", "can't check"], ".": ["#232a38", "not checked yet"],
+};
+const jobMaps = {};
+function mapBlock(j) {
+  const m = j.map;
+  if (!m || !m.n) return "";
+  jobMaps[j.id] = m;
+  const unit = m.unitBytes ? fmtBytes(m.unitBytes) + " blocks" : "files";
+  const t = m.totals || {};
+  const parts = Object.keys(MAP_STYLE).filter(k => t[k]).map(k =>
+    '<span><i style="background:' + MAP_STYLE[k][0] + '"></i>' + t[k].toLocaleString() + " " + MAP_STYLE[k][1] + "</span>");
+  return '<div class="dmap">' +
+    '<div class="dmap-head"><span class="ttl">' + esc(m.title || "") + "</span><span>" + m.n.toLocaleString() + " × " + esc(unit) +
+    (m.cells.length < m.n ? " · 1 square ≈ " + Math.ceil(m.n / m.cells.length) + " units" : "") + "</span></div>" +
+    '<canvas data-map-for="' + j.id + '" height="10"></canvas>' +
+    '<div class="legend">' + parts.join("") + "</div></div>";
+}
+function drawMaps(root) {
+  for (const cv of root.querySelectorAll("canvas[data-map-for]")) {
+    const m = jobMaps[cv.dataset.mapFor];
+    if (!m) continue;
+    const cells = m.cells || "";
+    const w = Math.max(120, cv.clientWidth || cv.parentElement.clientWidth || 600);
+    const size = cells.length > 256 ? 9 : 12, gap = 2, step = size + gap;
+    const cols = Math.max(1, Math.floor((w - gap) / step));
+    const rows = Math.ceil(cells.length / cols);
+    const dpr = window.devicePixelRatio || 1;
+    const h = rows * step + gap;
+    cv.style.height = h + "px";
+    cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+    const ctx = cv.getContext("2d");
+    ctx.scale(dpr, dpr);
+    for (let i = 0; i < cells.length; i++) {
+      const x = gap + (i % cols) * step, y = gap + Math.floor(i / cols) * step;
+      ctx.fillStyle = (MAP_STYLE[cells[i]] || MAP_STYLE["."])[0];
+      ctx.fillRect(x, y, size, size);
+    }
+  }
 }
 const openLogs = new Set();
 const logCache = {};
@@ -730,7 +796,13 @@ function logBlock(id) {
 document.addEventListener("click", async (ev) => {
   const b = ev.target.closest("button[data-act]");
   if (!b) return;
-  const res = await api("/api/job", { id: parseInt(b.dataset.id, 10), action: b.dataset.act });
+  const body = { id: parseInt(b.dataset.id, 10), action: b.dataset.act };
+  if (b.dataset.force) {
+    if (!confirm("The destination file did NOT look like a copy of the source (no matching data at all), so fast-copy refused to touch it.\n\n" +
+        "Forcing will OVERWRITE it with the source. Only do this if you are sure it is the right file.\n\nOverwrite it?")) return;
+    body.force = true;
+  }
+  const res = await api("/api/job", body);
   if (res.error) toast(res.error);
   poll();
 });
@@ -757,6 +829,7 @@ function loadSettings(serverDefaults) {
   $("setTransfers").value = state.settings.transfers;
   $("setChunk").value = state.settings.chunk;
   $("setSplit").checked = !!state.settings.splitBigFiles;
+  $("setVerifyAfter").checked = !!state.settings.verifyAfter;
 }
 function saveSettings() {
   state.settings.streams = Math.max(1, Math.min(64, parseInt($("setStreams").value, 10) || 1));
@@ -764,14 +837,16 @@ function saveSettings() {
   const c = $("setChunk").value.trim().toLowerCase();
   state.settings.chunk = /^\d+[kmg]?$/.test(c) ? c : "64k";
   state.settings.splitBigFiles = $("setSplit").checked;
+  state.settings.verifyAfter = $("setVerifyAfter").checked;
   try { localStorage.setItem("fc_settings", JSON.stringify(state.settings)); } catch (e) {}
 }
-["setStreams", "setTransfers", "setChunk", "setSplit"].forEach(id => $(id).addEventListener("change", saveSettings));
+["setStreams", "setTransfers", "setChunk", "setSplit", "setVerifyAfter"].forEach(id => $(id).addEventListener("change", saveSettings));
 
 async function init() {
   const rem = await api("/api/remotes");
   if (rem.error) { toast("Cannot load remotes: " + rem.error); return; }
   loadSettings(rem.defaults);
+  if (rem.rcloneMissing) $("rcloneBanner").style.display = "block";
   state.remotes = rem.remotes || [];
   state.quick = rem.quick || [];
   if (rem.defaultDestPath) state.dst.path = rem.defaultDestPath;

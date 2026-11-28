@@ -73,6 +73,7 @@ DEFAULT_SETTINGS = {
     "splitBigFiles": bool(_cfg_def.get("split_big_files", True)),
     "splitThresholdMB": int(_cfg_def.get("split_threshold_mb", 500)),
     "splitChunkMB": int(_cfg_def.get("split_chunk_mb", 100)),
+    "verifyAfter": bool(_cfg_def.get("verify_after", False)),
 }
 CHUNK_RE = re.compile(r"^\d+\s*[kKmMgG]?$")
 LOG_CAP = 400
@@ -111,6 +112,9 @@ def list_remotes() -> list[str]:
         if now - _remotes_cache["t"] < 60:
             return _remotes_cache["v"]
         names: list[str] = []
+        if not RCLONE:
+            _remotes_cache.update(t=now, v=names)
+            return names
         try:
             proc = subprocess.run(
                 [RCLONE, "listremotes"], capture_output=True, timeout=20,
@@ -160,6 +164,8 @@ def list_local(path: str) -> dict:
 
 
 def list_remote(remote: str, path: str) -> dict:
+    if not RCLONE:
+        raise RuntimeError("rclone is not installed (winget install Rclone.Rclone); only local drives are available")
     proc = subprocess.run(
         [RCLONE, "lsjson", f"{remote}:{path}"],
         capture_output=True, timeout=120,
@@ -208,6 +214,7 @@ def new_job(mode: str, items: list[dict], settings: dict) -> dict:
         "speed": 0.0, "lastBytes": None, "lastT": None,
         "proc": None, "rcPort": None,
         "paused": False, "cancelReq": False, "pauseReq": None,
+        "force": False, "needsForce": False, "map": delta_repair.DamageMap(),
     }
 
 
@@ -244,6 +251,8 @@ def sanitize_settings(s) -> dict:
             st["chunk"] = chunk
         if "splitBigFiles" in s:
             st["splitBigFiles"] = bool(s["splitBigFiles"])
+        if "verifyAfter" in s:
+            st["verifyAfter"] = bool(s["verifyAfter"])
         for key, lo, hi in (("splitThresholdMB", 10, 100000), ("splitChunkMB", 10, 2048)):
             if key in s:
                 try:
@@ -570,6 +579,7 @@ def _run_verify_item(job: dict, item: dict) -> int:
                 progress_cb=pcb,
                 cancel_check=lambda: job["cancelReq"],
                 pause_check=pause_check,
+                map_cb=job["map"],
             )
         else:
             res = delta_repair.checksum_verify_local(
@@ -579,6 +589,7 @@ def _run_verify_item(job: dict, item: dict) -> int:
                 progress_cb=pcb,
                 cancel_check=lambda: job["cancelReq"],
                 pause_check=pause_check,
+                map_cb=job["map"],
             )
     except delta_repair.DeltaCancelled:
         append_log(job, "[verify] cancelled")
@@ -607,7 +618,11 @@ def _run_local_verified_item(job: dict, item: dict, *, use_checkpoint: bool) -> 
     m_name = job.get("manifestName") or ""
 
     tag = m_kind if m_bytes else ("copy" if use_checkpoint else "repair")
-    append_log(job, f"[local:{tag}] {src_path} -> {dst_path}")
+    opts = {"force": bool(job.get("force")), "map_cb": job["map"],
+            "verify_after": bool(job["settings"].get("verifyAfter"))}
+    append_log(job, f"[local:{tag}] {src_path} -> {dst_path}"
+               + ("  (verify-after on)" if opts["verify_after"] else "")
+               + ("  (FORCE: overwrite unrelated files)" if opts["force"] else ""))
     try:
         if m_kind == "torrent" and m_bytes:
             summary = delta_repair.torrent_repair_local(
@@ -618,6 +633,7 @@ def _run_local_verified_item(job: dict, item: dict, *, use_checkpoint: bool) -> 
                 progress_cb=pcb,
                 cancel_check=lambda: job["cancelReq"],
                 pause_check=pause_check,
+                **opts,
             )
             append_log(
                 job,
@@ -635,6 +651,7 @@ def _run_local_verified_item(job: dict, item: dict, *, use_checkpoint: bool) -> 
                 progress_cb=pcb,
                 cancel_check=lambda: job["cancelReq"],
                 pause_check=pause_check,
+                **opts,
             )
             append_log(
                 job,
@@ -651,10 +668,16 @@ def _run_local_verified_item(job: dict, item: dict, *, use_checkpoint: bool) -> 
             progress_cb=pcb,
             cancel_check=lambda: job["cancelReq"],
             pause_check=pause_check,
+            **opts,
         )
     except delta_repair.DeltaCancelled:
         append_log(job, f"[local:{tag}] cancelled")
         return None  # type: ignore[return-value]  # cancelled is not a failure
+    except delta_repair.DeltaUnrelated as exc:
+        with JOBS_LOCK:
+            job["needsForce"] = True
+        append_log(job, f"[local:{tag}] REFUSED: {exc}")
+        return 1
     except delta_repair.DeltaError as exc:
         append_log(job, f"[local:{tag}] ERROR: {exc}")
         return 1
@@ -696,10 +719,17 @@ def _run_repair_item(job: dict, item: dict) -> int:
             log=lambda s: append_log(job, s),
             progress_cb=pcb,
             cancel_check=lambda: job["cancelReq"],
+            force=bool(job.get("force")), map_cb=job["map"],
+            verify_after=bool(job["settings"].get("verifyAfter")),
         )
     except delta_repair.DeltaCancelled:
         append_log(job, "[repair] cancelled")
         return None  # type: ignore[return-value]  # cancelled is not a failure
+    except delta_repair.DeltaUnrelated as exc:
+        with JOBS_LOCK:
+            job["needsForce"] = True
+        append_log(job, f"[repair] REFUSED: {exc}")
+        return 1
     except delta_repair.DeltaError as exc:
         append_log(job, f"[repair] ERROR: {exc}")
         return 1
@@ -736,6 +766,9 @@ def run_item(job: dict, item: dict):
         if rc != -1:
             return rc
 
+    if not RCLONE:
+        append_log(job, "ERROR: this transfer needs rclone (winget install Rclone.Rclone)")
+        return 1
     src = spec_of(item["srcRemote"], join_path(item["srcRemote"], item["srcPath"], item["name"]))
     if item["isDir"]:
         dst = spec_of(item["dstRemote"], join_path(item["dstRemote"], item["dstPath"], item["name"]))
@@ -757,6 +790,7 @@ def run_job(job: dict) -> None:
         job["cancelReq"] = False
         job["paused"] = False
         job["pauseReq"] = None
+        job["needsForce"] = False
     for idx, item in enumerate(job["items"]):
         with JOBS_LOCK:
             if job["cancelReq"]:
@@ -845,6 +879,9 @@ def job_brief(job: dict) -> dict:
         "createdAt": job["createdAt"], "startedAt": job["startedAt"],
         "endedAt": job["endedAt"], "paused": job["paused"],
         "errors": list(job["errors"][-5:]),
+        "needsForce": bool(job.get("needsForce")), "force": bool(job.get("force")),
+        "verifyAfter": bool(job["settings"].get("verifyAfter")),
+        "map": job["map"].snapshot() if job.get("map") else None,
     }
     if job["state"] == "running":
         cur = job["cur"] or {}
@@ -883,6 +920,7 @@ def api_remotes() -> dict:
         })
     return {
         "rclone": RCLONE,
+        "rcloneMissing": not RCLONE,
         "remotes": remotes,
         "quick": LOCAL_QUICK_PATHS,
         "localName": LOCAL_NAME,
@@ -902,8 +940,6 @@ def api_list(remote: str, path: str) -> dict:
 
 
 def api_queue(data: dict) -> tuple[dict, int]:
-    if not RCLONE:
-        return {"error": "rclone.exe not found"}, 500
     mode = data.get("mode") or "copy"
     if mode not in ("copy", "repair", "verify"):
         return {"error": "mode must be 'copy', 'repair', or 'verify'"}, 400
@@ -914,6 +950,7 @@ def api_queue(data: dict) -> tuple[dict, int]:
         return {"error": f"too many items (max {MAX_ITEMS_PER_JOB})"}, 400
     known = set(list_remotes()) | {LOCAL_NAME}
     clean = []
+    warnings: list[str] = []
     for i, it in enumerate(items):
         if not isinstance(it, dict):
             return {"error": f"item {i + 1} is malformed"}, 400
@@ -945,6 +982,13 @@ def api_queue(data: dict) -> tuple[dict, int]:
                 )
             except delta_repair.DeltaError as exc:
                 return {"error": str(exc)}, 400
+            for w in delta_repair.transfer_warnings(
+                    os.path.join(src_path, name), os.path.join(dst_path, name),
+                    is_dir=bool(it.get("isDir")), mode=mode):
+                warnings.append(f"{name}: {w}")
+        if (mode == "copy" and not RCLONE
+                and not (src_remote == LOCAL_NAME and (dst_remote or LOCAL_NAME) == LOCAL_NAME)):
+            return {"error": "copying to/from a remote needs rclone (winget install Rclone.Rclone)"}, 400
         try:
             size = float(it.get("size") or 0)
         except (TypeError, ValueError):
@@ -986,7 +1030,14 @@ def api_queue(data: dict) -> tuple[dict, int]:
         except Exception as exc:
             return {"error": f"invalid {manifest_kind} file: {exc}"}, 400
 
+    force = bool(data.get("force"))
+    if force:
+        warnings.insert(0, "FORCE is on: files that do not look like copies of the source will be overwritten")
+    if warnings and not data.get("confirmed"):
+        return {"confirm": warnings[:40], "more": max(0, len(warnings) - 40)}, 409
+
     job = new_job(mode, clean, sanitize_settings(data.get("settings")))
+    job["force"] = force
     if manifest_bytes is not None:
         job["manifestBytes"] = manifest_bytes
         job["manifestKind"] = manifest_kind
@@ -1020,6 +1071,9 @@ def api_action(data: dict) -> tuple[dict, int]:
                 return {"error": "job has not finished"}, 400
             job["state"] = "queued"
             job["createdAt"] = time.time()
+            if data.get("force"):
+                job["force"] = True
+                append_log(job, "re-queued with FORCE (unrelated destination files will be overwritten)")
             JOBS.remove(job)
             JOBS.append(job)
         elif action == "remove":
@@ -1096,6 +1150,21 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._json({"error": "not found"}, 404)
 
+    def _origin_ok(self) -> bool:
+        """Block DNS rebinding and cross-site requests from other web pages.
+
+        Only requests addressed to this server by loopback name (Host header) are
+        served, and any Origin header must be this server's own origin.
+        """
+        port = self.server.server_address[1]
+        allowed = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
+        if (self.headers.get("Host") or "").lower() not in allowed:
+            return False
+        origin = self.headers.get("Origin")
+        if origin and origin.lower() not in {"http://" + a for a in allowed}:
+            return False
+        return True
+
     def _body_json(self) -> dict:
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0:
@@ -1112,6 +1181,9 @@ class Handler(BaseHTTPRequestHandler):
     # -- routes -----------------------------------------------------------
     def do_GET(self):
         u = urlparse(self.path)
+        if not self._origin_ok():
+            self._json({"error": "forbidden: bad Host/Origin"}, 403)
+            return
         try:
             if u.path == "/" or u.path == "/index.html":
                 self._file(os.path.join(STATIC_DIR, "index.html"))
@@ -1153,6 +1225,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urlparse(self.path)
+        if not self._origin_ok():
+            self._json({"error": "forbidden: bad Host/Origin"}, 403)
+            return
+        # A JSON content type forces a CORS preflight, which this server never answers,
+        # so other web pages cannot fire "simple" form/text POSTs at the API.
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if ctype != "application/json":
+            self._json({"error": "Content-Type must be application/json"}, 415)
+            return
         try:
             data = self._body_json()
             if u.path == "/api/queue":
@@ -1179,9 +1260,8 @@ def main() -> None:
             port = int(arg)
 
     if not RCLONE:
-        print("ERROR: rclone.exe not found (PATH or winget). Install with:", file=sys.stderr)
+        print("note: rclone not found. Local copy/verify/repair work; remotes need rclone:", file=sys.stderr)
         print("  winget install Rclone.Rclone", file=sys.stderr)
-        sys.exit(1)
 
     try:
         server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
@@ -1193,7 +1273,7 @@ def main() -> None:
 
     server.daemon_threads = True
     threading.Thread(target=worker, name="queue-worker", daemon=True).start()
-    print(f"fast-copy serving http://127.0.0.1:{port}   (rclone: {RCLONE})")
+    print(f"fast-copy serving http://127.0.0.1:{port}   (rclone: {RCLONE or 'not installed'})")
     if not no_browser:
         threading.Timer(1.0, lambda: webbrowser.open(f"http://127.0.0.1:{port}")).start()
     try:

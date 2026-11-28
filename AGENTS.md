@@ -35,8 +35,8 @@ and multi-stream `rclone` + SSH block-level delta repair.
 | `GET /api/list?remote=&path=` | depth-1 listing (`remote=local` → drives) |
 | `GET /api/status` | all jobs (queue order) + live progress |
 | `GET /api/joblog?id=` | last 300 log lines of a job |
-| `POST /api/queue` | `{mode, items[], settings, manifestB64/manifestPath}` → job id |
-| `POST /api/job` | `{id, action}` — cancel/pause/resume/retry/remove/up/down/top |
+| `POST /api/queue` | `{mode, items[], settings, manifestB64/manifestPath, confirmed?, force?}` → job id, or **409 `{confirm: [warnings]}`** until re-sent with `confirmed: true` |
+| `POST /api/job` | `{id, action, force?}` — cancel/pause/resume/retry/remove/up/down/top (`retry` + `force` re-runs a job refused as "unrelated destination") |
 
 ## Testing
 
@@ -50,3 +50,20 @@ Or start on a throwaway port:
 python server.py 8799 --no-browser
 curl.exe -s http://127.0.0.1:8799/api/remotes
 ```
+
+## Safety model (keep it intact)
+
+- Requests must carry a loopback `Host`, a same-origin (or absent) `Origin`, and POSTs must be
+  `Content-Type: application/json`. This blocks CSRF and DNS rebinding; do not relax it.
+- Every path from a `.torrent`, checksum file or remote listing goes through
+  `clean_rel_parts` and is checked to stay inside the selected item (`_is_inside`).
+- `check_local_transfer_safety` hard-blocks (OS dirs on any drive holding Windows, folder into
+  itself, OS-onto-drive-root, single-file free space). `transfer_warnings` returns things to
+  confirm. It must stay cheap: no tree walks in the HTTP handler.
+- Writers refuse (`DeltaUnrelated`) to overwrite an existing destination that shares no data
+  with the source, unless `force`. All-zero placeholders are not "unrelated".
+- Folder free-space checks run inside the job, after the walk (`require_free_space`), counting
+  only bytes the destination does not already have.
+- `resolve_layout` does the loose folder matching for torrents and checksum files; layouts are
+  resolved on the side where files exist (source for repair) and mirrored onto the destination.
+- Jobs carry a `DamageMap` (`job["map"]`, snapshotted into `/api/status`) for the live grid.

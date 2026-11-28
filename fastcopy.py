@@ -168,6 +168,24 @@ def _load_manifest(path: str | None) -> tuple[bytes | None, str | None, str]:
     return raw, kind, name
 
 
+def _confirm_warnings(args, src_p: str, dst_p: str, is_dir: bool, mode: str) -> None:
+    """Show pre-flight warnings; require --yes (or an interactive 'y') to continue."""
+    warns = delta_repair.transfer_warnings(src_p, dst_p, is_dir=is_dir, mode=mode)
+    if getattr(args, "force", False):
+        warns.insert(0, "--force is on: files that do not look like copies of the source will be overwritten")
+    if not warns:
+        return
+    for w in warns:
+        sys.stderr.write(f"WARNING: {w}\n")
+    if args.yes or getattr(args, "dry_run", False):
+        return
+    if sys.stdin.isatty() and not args.json:
+        ans = input("Proceed anyway? [y/N] ").strip().lower()
+        if ans in ("y", "yes"):
+            return
+    raise delta_repair.DeltaError("refusing without confirmation (re-run with --yes to accept the warnings above)")
+
+
 def _emit_json(obj: dict) -> None:
     sys.stdout.write(json.dumps(obj, indent=2) + "\n")
     sys.stdout.flush()
@@ -228,6 +246,7 @@ def cmd_copy(args, ui: ProgressUI, cancel_flag: list[bool]) -> int:
         dst_p = os.path.join(dst_p, os.path.basename(src_p))
 
     delta_repair.check_local_transfer_safety(src_p, dst_p, is_dir=is_dir)
+    _confirm_warnings(args, src_p, dst_p, is_dir, "copy")
 
     if args.dry_run:
         plan = _dry_run_local_plan(src_p, dst_p, is_dir)
@@ -247,6 +266,7 @@ def cmd_copy(args, ui: ProgressUI, cancel_flag: list[bool]) -> int:
         cancel_check=lambda: cancel_flag[0],
         block_size=args.block_size * 1024 * 1024,
         read_retries=args.retries,
+        force=args.force, verify_after=args.verify_after,
     )
     ui.finish()
     if args.json:
@@ -297,13 +317,17 @@ def cmd_repair(args, ui: ProgressUI, cancel_flag: list[bool]) -> int:
         ssh_host = rcfg.get("ssh") or src_rem
         remote_os = rcfg.get("remote_os", "linux")
         remote_os_path = server_mod._rclone_to_os_path(src_p, remote_os)
-        is_dir = bool(args.dir) or os.path.isdir(dst_p)
+        is_dir = bool(args.dir)
+        if not is_dir and os.path.isdir(dst_p):
+            # `repair nas:/x/big.iso C:\Games` means C:\Games\big.iso, like the local form
+            dst_p = os.path.join(dst_p, os.path.basename(src_p.rstrip("/\\").replace("\\", "/")))
         res = delta_repair.repair_item(
             ssh_host, remote_os_path, dst_p,
             remote_os=remote_os, is_dir=is_dir,
             log=ui.log, progress_cb=ui.progress,
             cancel_check=lambda: cancel_flag[0],
             block_size=args.block_size * 1024 * 1024,
+            force=args.force, verify_after=args.verify_after,
         )
         ui.finish()
         if args.json:
@@ -317,9 +341,11 @@ def cmd_repair(args, ui: ProgressUI, cancel_flag: list[bool]) -> int:
         dst_p = os.path.join(dst_p, os.path.basename(src_p))
 
     delta_repair.check_local_transfer_safety(src_p, dst_p, is_dir=is_dir)
+    _confirm_warnings(args, src_p, dst_p, is_dir, "repair")
 
     m_bytes, m_kind, m_name = _load_manifest(args.manifest)
     block_bytes = args.block_size * 1024 * 1024
+    opts = {"force": args.force, "verify_after": args.verify_after}
 
     if args.dry_run:
         if m_kind == "torrent" and m_bytes is not None:
@@ -367,6 +393,7 @@ def cmd_repair(args, ui: ProgressUI, cancel_flag: list[bool]) -> int:
             cancel_check=lambda: cancel_flag[0],
             chunk_size=block_bytes,
             read_retries=args.retries,
+            **opts,
         )
         mode_out = "torrent-repair"
     elif m_kind == "checksum" and m_bytes is not None:
@@ -377,6 +404,7 @@ def cmd_repair(args, ui: ProgressUI, cancel_flag: list[bool]) -> int:
             cancel_check=lambda: cancel_flag[0],
             block_size=block_bytes,
             read_retries=args.retries,
+            **opts,
         )
         mode_out = "checksum-repair"
     else:
@@ -387,6 +415,7 @@ def cmd_repair(args, ui: ProgressUI, cancel_flag: list[bool]) -> int:
             cancel_check=lambda: cancel_flag[0],
             block_size=block_bytes,
             read_retries=args.retries,
+            **opts,
         )
         mode_out = "delta-repair"
 
@@ -415,19 +444,37 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = p.add_subparsers(dest="cmd", required=True)
 
+    def positive(v: str) -> int:
+        try:
+            n = int(v)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"not a number: {v!r}")
+        if not 1 <= n <= 1024:
+            raise argparse.ArgumentTypeError("must be between 1 and 1024")
+        return n
+
     def add_common(sp: argparse.ArgumentParser) -> None:
-        sp.add_argument("--block-size", type=int, default=4, metavar="MB",
+        sp.add_argument("--block-size", type=positive, default=4, metavar="MB",
                         help="Block/chunk size in MiB (default: 4)")
         sp.add_argument("--retries", type=int, default=delta_repair.LOCAL_READ_RETRIES,
                         help=f"Read retries on flaky drives (default: {delta_repair.LOCAL_READ_RETRIES})")
         sp.add_argument("-q", "--quiet", action="store_true", help="Suppress progress output")
         sp.add_argument("--json", action="store_true", help="Print machine-readable JSON summary to stdout")
 
+    def add_writes(sp: argparse.ArgumentParser) -> None:
+        sp.add_argument("--verify-after", action="store_true",
+                        help="Paranoid: re-read the entire destination after writing and check every block")
+        sp.add_argument("--force", action="store_true",
+                        help="Overwrite destination files even if they do not look like copies of the source")
+        sp.add_argument("-y", "--yes", action="store_true",
+                        help="Accept pre-flight warnings (system files, drive roots, ...) without prompting")
+
     sp_copy = sub.add_parser("copy", help="Verified, resumable copy (local or remote:path)")
     sp_copy.add_argument("src", help="Source file, folder, or remote:path")
     sp_copy.add_argument("dst", help="Destination file, folder, or remote:path")
     sp_copy.add_argument("-n", "--dry-run", action="store_true", help="Show what would be copied without writing anything")
     sp_copy.add_argument("--no-checkpoint", action="store_true", help="Disable .fastcopy.ckpt resume sidecar")
+    add_writes(sp_copy)
     add_common(sp_copy)
     sp_copy.set_defaults(func=cmd_copy)
 
@@ -446,6 +493,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_rep.add_argument("-n", "--dry-run", action="store_true", help="Scan destination and report what would be repaired without writing anything")
     sp_rep.add_argument("--no-checkpoint", action="store_true", help="Disable .fastcopy.ckpt resume sidecar")
     sp_rep.add_argument("--dir", action="store_true", help="Treat remote SSH source as a folder")
+    add_writes(sp_rep)
     add_common(sp_rep)
     sp_rep.set_defaults(func=cmd_repair)
 
@@ -474,10 +522,13 @@ def main(argv: list[str] | None = None) -> int:
         return 130
     except delta_repair.DeltaError as exc:
         ui.finish()
+        unrelated = isinstance(exc, delta_repair.DeltaUnrelated)
         if getattr(args, "json", False):
-            _emit_json({"success": False, "error": str(exc)})
+            _emit_json({"success": False, "error": str(exc), "needs_force": unrelated})
         else:
             sys.stderr.write(f"ERROR: {exc}\n")
+            if unrelated:
+                sys.stderr.write("(nothing was written; add --force to overwrite it anyway)\n")
         return 1
     except KeyboardInterrupt:
         ui.finish()

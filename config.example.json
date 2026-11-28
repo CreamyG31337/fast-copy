@@ -12,7 +12,8 @@
     "retries": 20,
     "split_big_files": true,
     "split_threshold_mb": 500,
-    "split_chunk_mb": 100
+    "split_chunk_mb": 100,
+    "verify_after": false
   },
   "remotes": {
     "remote-desktop": {
