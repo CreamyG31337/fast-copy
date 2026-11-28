@@ -328,6 +328,7 @@ function remember(side) {
 function setPaneRemote(side, remote) {
   const s = state[side];
   s.remote = remote;
+  try { localStorage.setItem("fc_remote_" + side, remote); } catch (e) {}
   let p = "";
   try { p = localStorage.getItem("fc_path_" + side + "_" + remote) || ""; } catch (e) {}
   if (!p) {
@@ -782,9 +783,20 @@ async function init() {
     syncManifestUI();
   };
   const known = new Set(state.remotes.map(r => r.name));
-  const defSrc = (rem.defaultSource && known.has(rem.defaultSource)) ? rem.defaultSource : (state.remotes[0] ? state.remotes[0].name : "local");
+  const validRemote = (r) => r === "local" || known.has(r);
+  let savedSrc = "", savedDst = "";
+  try {
+    savedSrc = localStorage.getItem("fc_remote_src") || "";
+    savedDst = localStorage.getItem("fc_remote_dst") || "";
+  } catch (e) {}
+  const defSrc = validRemote(savedSrc)
+    ? savedSrc
+    : (rem.defaultSource && validRemote(rem.defaultSource))
+      ? rem.defaultSource
+      : (state.remotes[0] ? state.remotes[0].name : "local");
+  const defDst = validRemote(savedDst) ? savedDst : (rem.defaultDest || "local");
   setPaneRemote("src", defSrc);
-  setPaneRemote("dst", rem.defaultDest || "local");
+  setPaneRemote("dst", defDst);
   poll();
   state.polling = setInterval(poll, 1000);
 }
